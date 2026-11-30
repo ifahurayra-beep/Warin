@@ -11,17 +11,10 @@ ClipVault is a Jetpack Compose Android application for downloading public Facebo
 
 ## GitHub Release Direct APK Download
 
-This repository includes `.github/workflows/release.yml` to automatically build a signed Android APK and attach it to a GitHub Release.
+This repository includes `.github/workflows/release.yml` to automatically build a signed Android APK and attach it to a GitHub Release—no extra configuration needed.
 
-### How to publish a new Release
+### Automatic Release on Push
 
-```bash
-git add .
-git commit -m "Release v1.0.0"
-git tag v1.0.0
-git push origin main --tags
-```
-
-Or trigger **Actions → Build & Publish Release APK → Run workflow** manually on GitHub. Once finished, the `ClipVault-v1.0.0.apk` file is available directly under **Releases** for download.
+Simply push or publish the repository to GitHub (`main` or `master` branch). GitHub Actions will automatically build `ClipVault-v1.0.<run>.apk` and publish it under the repository's **Releases** tab for direct download. You can also create a GitHub Release manually (`v1.0.0`) or run **Actions → Build & Publish Release APK** anytime.
 
 *(Optional)* For consistent Play/update signing across releases, add `KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` in **Settings → Secrets and variables → Actions**; otherwise the workflow generates a CI release signing key automatically.

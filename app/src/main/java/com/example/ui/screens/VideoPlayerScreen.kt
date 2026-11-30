@@ -70,6 +70,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.ExperimentalApi
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.compose.ContentFrame
 import androidx.media3.ui.compose.material3.buttons.MuteButton
@@ -88,6 +90,7 @@ import java.io.File
 
 private val SPEED_STEPS = listOf(0.5f, 1.0f, 1.25f, 1.5f, 2.0f)
 
+@androidx.annotation.OptIn(UnstableApi::class, ExperimentalApi::class)
 @Composable
 fun VideoPlayerScreen(
     video: DownloadedVideoEntity?,

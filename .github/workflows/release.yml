@@ -2,25 +2,31 @@ name: Build & Publish Release APK
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - "v*"
+  release:
+    types:
+      - published
   workflow_dispatch:
     inputs:
       tag_name:
         description: "Release tag name (e.g. v1.0.0)"
         required: true
         default: "v1.0.0"
-      release_notes:
-        description: "Optional release notes"
-        required: false
-        default: "ClipVault Android APK Release"
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
-    name: Build Signed APK & Create GitHub Release
+    name: Build Signed APK & Publish GitHub Release
     runs-on: ubuntu-latest
 
     steps:
@@ -42,7 +48,6 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Prepare signing keystores
-        id: keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -60,7 +65,7 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
             echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
             echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
@@ -85,10 +90,16 @@ jobs:
       - name: Prepare Release Asset
         id: asset
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag_name }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v1.0.${{ github.run_number }}"
           fi
+
           mkdir -p release-assets
           cp app/build/outputs/apk/release/app-release.apk "release-assets/ClipVault-${TAG}.apk"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -99,13 +110,14 @@ jobs:
         with:
           tag_name: ${{ steps.asset.outputs.tag }}
           name: ClipVault ${{ steps.asset.outputs.tag }}
+          make_latest: true
           body: |
             ### ClipVault Android Release (${{ steps.asset.outputs.tag }})
             - Facebook Video & Reels Downloader (HD/SD)
             - Built-in Media3 ExoPlayer with speed, seek, and fullscreen controls
             - Direct Save to Android Gallery (`Movies/ClipVault`)
 
-            Download **`ClipVault-${{ steps.asset.outputs.tag }}.apk`** below to install directly on Android.
+            Tap **`ClipVault-${{ steps.asset.outputs.tag }}.apk`** under **Assets** below to download and install directly on Android.
           generate_release_notes: true
           files: |
             ${{ steps.asset.outputs.apk_path }}
