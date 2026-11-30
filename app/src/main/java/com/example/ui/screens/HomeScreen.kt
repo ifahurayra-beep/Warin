@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Sd
@@ -241,6 +242,7 @@ fun HomeScreen(
                                 enabled = taskState !is DownloadTaskState.Extracting &&
                                     taskState !is DownloadTaskState.Downloading &&
                                     taskState !is DownloadTaskState.Paused &&
+                                    taskState !is DownloadTaskState.ExtractingAudio &&
                                     taskState !is DownloadTaskState.SavingToGallery,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
@@ -310,8 +312,17 @@ fun HomeScreen(
                                 onCancelClick = onCancelDownload,
                             )
                         }
+                        is DownloadTaskState.ExtractingAudio -> {
+                            ProcessingStatusCard(
+                                label = strings.extractingAudioLabel,
+                                title = taskState.title,
+                            )
+                        }
                         is DownloadTaskState.SavingToGallery -> {
-                            SavingGalleryCard(title = taskState.title)
+                            ProcessingStatusCard(
+                                label = strings.savingToGalleryLabel,
+                                title = taskState.title,
+                            )
                         }
                         is DownloadTaskState.Completed -> {
                             DownloadCompletedCard(
@@ -608,7 +619,21 @@ private fun VideoReadyPreviewCard(
                 )
             }
 
-            // Direct Save to Gallery toggle
+            QualityOptionTile(
+                label = strings.qualityAudio,
+                sizeText = strings.audioSizeHint,
+                available = info.hasSd || info.hasHd,
+                selected = effectiveQuality == VideoQuality.AUDIO,
+                icon = Icons.Rounded.MusicNote,
+                onClick = { onSelectQuality(VideoQuality.AUDIO) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("quality_audio_option"),
+            )
+
+            val isAudioSelected = effectiveQuality == VideoQuality.AUDIO
+
+            // Direct Save to Gallery / Music toggle
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -629,17 +654,29 @@ private fun VideoReadyPreviewCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Collections,
+                            imageVector = if (isAudioSelected) {
+                                Icons.Rounded.MusicNote
+                            } else {
+                                Icons.Outlined.Collections
+                            },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.secondary,
                         )
                         Column {
                             Text(
-                                text = strings.saveDirectlyToGallery,
+                                text = if (isAudioSelected) {
+                                    strings.saveAudioDirectly
+                                } else {
+                                    strings.saveDirectlyToGallery
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                             )
                             Text(
-                                text = strings.saveDirectlySubtitle,
+                                text = if (isAudioSelected) {
+                                    strings.saveAudioSubtitle
+                                } else {
+                                    strings.saveDirectlySubtitle
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -668,7 +705,9 @@ private fun VideoReadyPreviewCard(
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(text = strings.downloadNow)
+                Text(
+                    text = if (isAudioSelected) strings.downloadAudioNow else strings.downloadNow,
+                )
             }
         }
     }
@@ -973,11 +1012,11 @@ private fun DownloadPausedCard(
 }
 
 @Composable
-private fun SavingGalleryCard(title: String) {
-    val strings = LocalAppStrings.current
+private fun ProcessingStatusCard(label: String, title: String) {
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.testTag("processing_status_card"),
     ) {
         Row(
             modifier = Modifier
@@ -988,7 +1027,7 @@ private fun SavingGalleryCard(title: String) {
         ) {
             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
             Column {
-                Text(text = strings.savingToGalleryLabel, style = MaterialTheme.typography.titleSmall)
+                Text(text = label, style = MaterialTheme.typography.titleSmall)
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodySmall,
@@ -1055,7 +1094,11 @@ private fun DownloadCompletedCard(
                 }
                 if (state.savedToGallery) {
                     BadgeChip(
-                        text = strings.savedInGalleryBadge,
+                        text = if (state.isAudioOnly) {
+                            strings.savedInMusicBadge
+                        } else {
+                            strings.savedInGalleryBadge
+                        },
                         containerColor = EmeraldSuccess,
                         contentColor = Color.White,
                     )
@@ -1071,9 +1114,22 @@ private fun DownloadCompletedCard(
                     .minimumInteractiveComponentSize()
                     .testTag("play_completed_button"),
             ) {
-                Icon(imageVector = Icons.Rounded.PlayArrow, contentDescription = null)
+                Icon(
+                    imageVector = if (state.isAudioOnly) {
+                        Icons.Rounded.MusicNote
+                    } else {
+                        Icons.Rounded.PlayArrow
+                    },
+                    contentDescription = null,
+                )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(text = strings.playNowButton)
+                Text(
+                    text = if (state.isAudioOnly) {
+                        strings.playAudioButton
+                    } else {
+                        strings.playNowButton
+                    },
+                )
             }
         }
     }

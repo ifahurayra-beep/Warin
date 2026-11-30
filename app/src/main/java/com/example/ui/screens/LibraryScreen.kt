@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
@@ -108,6 +110,9 @@ fun LibraryScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilterChip(
@@ -115,6 +120,12 @@ fun LibraryScreen(
                     onClick = { onFilterChange(LibraryFilter.ALL) },
                     label = { Text(strings.filterAll) },
                     modifier = Modifier.testTag("filter_all_chip"),
+                )
+                FilterChip(
+                    selected = activeFilter == LibraryFilter.AUDIO_ONLY,
+                    onClick = { onFilterChange(LibraryFilter.AUDIO_ONLY) },
+                    label = { Text(strings.filterAudio) },
+                    modifier = Modifier.testTag("filter_audio_chip"),
                 )
                 FilterChip(
                     selected = activeFilter == LibraryFilter.GALLERY_SAVED,

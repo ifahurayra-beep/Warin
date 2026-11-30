@@ -3,6 +3,7 @@ package com.example.data.model
 enum class VideoQuality {
     HD,
     SD,
+    AUDIO,
 }
 
 enum class AppLanguage {
@@ -20,6 +21,7 @@ enum class LibraryFilter {
     ALL,
     GALLERY_SAVED,
     HD_ONLY,
+    AUDIO_ONLY,
 }
 
 data class ExtractedVideoInfo(
@@ -40,11 +42,13 @@ data class ExtractedVideoInfo(
     fun streamUrlFor(quality: VideoQuality): String? = when (quality) {
         VideoQuality.HD -> hdUrl ?: sdUrl
         VideoQuality.SD -> sdUrl ?: hdUrl
+        VideoQuality.AUDIO -> sdUrl ?: hdUrl
     }
 
     fun effectiveQuality(preferred: VideoQuality): VideoQuality = when (preferred) {
         VideoQuality.HD -> if (hasHd) VideoQuality.HD else VideoQuality.SD
         VideoQuality.SD -> if (hasSd) VideoQuality.SD else VideoQuality.HD
+        VideoQuality.AUDIO -> VideoQuality.AUDIO
     }
 }
 
@@ -68,8 +72,14 @@ sealed interface DownloadTaskState {
         val downloadedBytes: Long,
         val totalBytes: Long,
     ) : DownloadTaskState
+    data class ExtractingAudio(val title: String) : DownloadTaskState
     data class SavingToGallery(val title: String) : DownloadTaskState
-    data class Completed(val videoId: Long, val title: String, val savedToGallery: Boolean) : DownloadTaskState
+    data class Completed(
+        val videoId: Long,
+        val title: String,
+        val savedToGallery: Boolean,
+        val isAudioOnly: Boolean = false,
+    ) : DownloadTaskState
     data class Error(val errorType: ExtractionErrorType, val detail: String? = null) : DownloadTaskState
 }
 

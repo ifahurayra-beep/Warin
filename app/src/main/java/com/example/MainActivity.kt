@@ -179,6 +179,7 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
         viewModel.events.collect { event ->
             when (event) {
                 UiEvent.SavedToGallery -> snackbarHostState.showSnackbar(strings.savedToGalleryToast)
+                UiEvent.SavedToMusic -> snackbarHostState.showSnackbar(strings.savedToMusicToast)
                 UiEvent.GallerySaveFailed -> snackbarHostState.showSnackbar(strings.gallerySaveFailedToast)
                 UiEvent.RequestLegacyWritePermission -> {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {

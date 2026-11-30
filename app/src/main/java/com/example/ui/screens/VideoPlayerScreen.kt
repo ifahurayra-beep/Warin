@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -59,13 +61,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.MediaItem
@@ -192,7 +197,7 @@ fun VideoPlayerScreen(
             .fillMaxSize()
             .background(Color(0xFF060911)),
     ) {
-        // Video Stage
+        // Video or Audio Stage
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -201,20 +206,31 @@ fun VideoPlayerScreen(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) {
-                    showControls = !showControls
+                    if (!video.isAudioOnly) {
+                        showControls = !showControls
+                    }
                 },
             contentAlignment = Alignment.Center,
         ) {
-            ContentFrame(
-                player = exoPlayer,
-                contentScale = if (isZoomed) ContentScale.Crop else ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("video_player_surface"),
-            )
+            if (video.isAudioOnly) {
+                AudioPlayerArtworkStage(
+                    video = video,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("audio_player_stage"),
+                )
+            } else {
+                ContentFrame(
+                    player = exoPlayer,
+                    contentScale = if (isZoomed) ContentScale.Crop else ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("video_player_surface"),
+                )
+            }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = showControls,
+                visible = showControls || video.isAudioOnly,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
@@ -273,29 +289,31 @@ fun VideoPlayerScreen(
                             )
                         }
 
-                        IconButton(
-                            onClick = {
-                                val next = !isFullscreen
-                                isFullscreen = next
-                                activity?.requestedOrientation = if (next) {
-                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                } else {
-                                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                                }
-                            },
-                            colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("player_fullscreen_button"),
-                        ) {
-                            Icon(
-                                imageVector = if (isFullscreen) {
-                                    Icons.Rounded.FullscreenExit
-                                } else {
-                                    Icons.Rounded.Fullscreen
+                        if (!video.isAudioOnly) {
+                            IconButton(
+                                onClick = {
+                                    val next = !isFullscreen
+                                    isFullscreen = next
+                                    activity?.requestedOrientation = if (next) {
+                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    } else {
+                                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                    }
                                 },
-                                contentDescription = if (isFullscreen) strings.fullscreenExit else strings.fullscreenEnter,
-                            )
+                                colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("player_fullscreen_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (isFullscreen) {
+                                        Icons.Rounded.FullscreenExit
+                                    } else {
+                                        Icons.Rounded.Fullscreen
+                                    },
+                                    contentDescription = if (isFullscreen) strings.fullscreenExit else strings.fullscreenEnter,
+                                )
+                            }
                         }
                     }
 
@@ -408,17 +426,19 @@ fun VideoPlayerScreen(
                                 )
                             }
 
-                            IconButton(
-                                onClick = { isZoomed = !isZoomed },
-                                colors = IconButtonDefaults.iconButtonColors(
-                                    contentColor = if (isZoomed) MaterialTheme.colorScheme.secondary else Color.White,
-                                ),
-                                modifier = Modifier.minimumInteractiveComponentSize(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AspectRatio,
-                                    contentDescription = if (isZoomed) strings.fillLabel else strings.fitLabel,
-                                )
+                            if (!video.isAudioOnly) {
+                                IconButton(
+                                    onClick = { isZoomed = !isZoomed },
+                                    colors = IconButtonDefaults.iconButtonColors(
+                                        contentColor = if (isZoomed) MaterialTheme.colorScheme.secondary else Color.White,
+                                    ),
+                                    modifier = Modifier.minimumInteractiveComponentSize(),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AspectRatio,
+                                        contentDescription = if (isZoomed) strings.fillLabel else strings.fitLabel,
+                                    )
+                                }
                             }
 
                             MuteButton(
@@ -486,6 +506,9 @@ fun VideoPlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        val savedLabel = if (video.isAudioOnly) strings.inMusicAction else strings.inGalleryAction
+                        val saveLabel = if (video.isAudioOnly) strings.saveToMusicAction else strings.saveToGalleryAction
+
                         if (video.isSavedInGallery) {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -507,7 +530,7 @@ fun VideoPlayerScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = strings.inGalleryAction,
+                                        text = savedLabel,
                                         style = MaterialTheme.typography.labelLarge,
                                         color = EmeraldSuccess,
                                         maxLines = 1,
@@ -532,7 +555,7 @@ fun VideoPlayerScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = strings.saveToGalleryAction,
+                                    text = saveLabel,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -562,6 +585,85 @@ fun VideoPlayerScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AudioPlayerArtworkStage(
+    video: DownloadedVideoEntity,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.background(
+            Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFF173D7A),
+                    Color(0xFF0A1931),
+                    Color(0xFF060911),
+                ),
+            )
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.padding(horizontal = 32.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = Color.White.copy(alpha = 0.08f),
+                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.18f)),
+                modifier = Modifier.size(164.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (!video.thumbnailUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = video.thumbnailUrl,
+                            contentDescription = video.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(28.dp)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.32f)),
+                        )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                        modifier = Modifier.size(64.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            BadgeChip(
+                text = "M4A AUDIO",
+                containerColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f),
+                contentColor = Color.White,
+            )
+
+            Text(
+                text = video.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 
 sealed interface UiEvent {
     data object SavedToGallery : UiEvent
+    data object SavedToMusic : UiEvent
     data object GallerySaveFailed : UiEvent
     data object RequestLegacyWritePermission : UiEvent
 }
@@ -106,6 +107,7 @@ class MainViewModel(
                 LibraryFilter.ALL -> true
                 LibraryFilter.GALLERY_SAVED -> video.isSavedInGallery
                 LibraryFilter.HD_ONLY -> video.isHd
+                LibraryFilter.AUDIO_ONLY -> video.isAudioOnly
             }
             val matchesQuery = trimmed.isEmpty() ||
                 video.title.contains(trimmed, ignoreCase = true) ||
@@ -140,7 +142,11 @@ class MainViewModel(
     fun clearUrl() {
         _urlInput.value = ""
         val state = _taskState.value
-        if (state !is DownloadTaskState.Downloading && state !is DownloadTaskState.Paused) {
+        if (state !is DownloadTaskState.Downloading &&
+            state !is DownloadTaskState.Paused &&
+            state !is DownloadTaskState.ExtractingAudio &&
+            state !is DownloadTaskState.SavingToGallery
+        ) {
             _taskState.value = DownloadTaskState.Idle
         }
     }
@@ -284,6 +290,9 @@ class MainViewModel(
                             totalBytes = total,
                         )
                     },
+                    onExtractingAudio = {
+                        _taskState.value = DownloadTaskState.ExtractingAudio(info.title)
+                    },
                     onSavingGallery = {
                         _taskState.value = DownloadTaskState.SavingToGallery(info.title)
                     },
@@ -295,6 +304,7 @@ class MainViewModel(
                         videoId = savedEntity.id,
                         title = savedEntity.title,
                         savedToGallery = savedEntity.isSavedInGallery,
+                        isAudioOnly = savedEntity.isAudioOnly,
                     )
                 }
                 is DownloadSaveResult.Paused -> {
@@ -337,7 +347,11 @@ class MainViewModel(
         viewModelScope.launch {
             val result = repository.exportExistingToGallery(video)
             _events.emit(
-                if (result.isSuccess) UiEvent.SavedToGallery else UiEvent.GallerySaveFailed
+                if (result.isSuccess) {
+                    if (video.isAudioOnly) UiEvent.SavedToMusic else UiEvent.SavedToGallery
+                } else {
+                    UiEvent.GallerySaveFailed
+                }
             )
         }
     }

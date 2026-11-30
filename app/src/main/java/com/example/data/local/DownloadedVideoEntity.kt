@@ -18,5 +18,6 @@ data class DownloadedVideoEntity(
     val createdAt: Long = System.currentTimeMillis(),
 ) {
     val isSavedInGallery: Boolean get() = !galleryUri.isNullOrBlank()
-    val isHd: Boolean get() = qualityLabel.contains("HD", ignoreCase = true)
+    val isHd: Boolean get() = qualityLabel.equals("HD", ignoreCase = true)
+    val isAudioOnly: Boolean get() = qualityLabel.equals("AUDIO", ignoreCase = true)
 }

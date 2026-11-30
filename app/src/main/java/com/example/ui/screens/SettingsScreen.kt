@@ -120,7 +120,7 @@ fun SettingsScreen(
                         SegmentedButton(
                             selected = preferences.defaultQuality == VideoQuality.HD,
                             onClick = { onDefaultQualityChange(VideoQuality.HD) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
                             modifier = Modifier.testTag("default_hd_button"),
                         ) {
                             Text("HD")
@@ -128,10 +128,18 @@ fun SettingsScreen(
                         SegmentedButton(
                             selected = preferences.defaultQuality == VideoQuality.SD,
                             onClick = { onDefaultQualityChange(VideoQuality.SD) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
                             modifier = Modifier.testTag("default_sd_button"),
                         ) {
                             Text("SD")
+                        }
+                        SegmentedButton(
+                            selected = preferences.defaultQuality == VideoQuality.AUDIO,
+                            onClick = { onDefaultQualityChange(VideoQuality.AUDIO) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                            modifier = Modifier.testTag("default_audio_button"),
+                        ) {
+                            Text("Audio")
                         }
                     }
                 }

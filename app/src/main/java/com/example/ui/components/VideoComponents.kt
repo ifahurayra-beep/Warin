@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.VideoFile
@@ -73,7 +74,7 @@ fun shareDownloadedVideo(context: Context, video: DownloadedVideoEntity) {
     if (shareUri == null) return
 
     val sendIntent = Intent(Intent.ACTION_SEND).apply {
-        type = "video/mp4"
+        type = if (video.isAudioOnly) "audio/mp4" else "video/mp4"
         putExtra(Intent.EXTRA_STREAM, shareUri)
         putExtra(Intent.EXTRA_TEXT, video.title)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -134,7 +135,11 @@ fun VideoLibraryCard(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Rounded.VideoFile,
+                            imageVector = if (video.isAudioOnly) {
+                                Icons.Rounded.MusicNote
+                            } else {
+                                Icons.Rounded.VideoFile
+                            },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(34.dp),
@@ -204,16 +209,16 @@ fun VideoLibraryCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BadgeChip(
-                            text = video.qualityLabel,
-                            containerColor = if (video.isHd) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
+                            text = if (video.isAudioOnly) "M4A" else video.qualityLabel,
+                            containerColor = when {
+                                video.isAudioOnly -> MaterialTheme.colorScheme.secondaryContainer
+                                video.isHd -> MaterialTheme.colorScheme.primaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
                             },
-                            contentColor = if (video.isHd) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                            contentColor = when {
+                                video.isAudioOnly -> MaterialTheme.colorScheme.onSecondaryContainer
+                                video.isHd -> MaterialTheme.colorScheme.onPrimaryContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
                         BadgeChip(
@@ -232,6 +237,9 @@ fun VideoLibraryCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val savedLabel = if (video.isAudioOnly) strings.inMusicAction else strings.inGalleryAction
+                val saveActionLabel = if (video.isAudioOnly) strings.saveToMusicAction else strings.saveToGalleryAction
+
                 if (video.isSavedInGallery) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -245,13 +253,13 @@ fun VideoLibraryCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = strings.inGalleryAction,
+                                contentDescription = savedLabel,
                                 tint = EmeraldSuccess,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = strings.inGalleryAction,
+                                text = savedLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = EmeraldSuccess,
@@ -276,7 +284,7 @@ fun VideoLibraryCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = strings.saveToGalleryAction,
+                            text = saveActionLabel,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
