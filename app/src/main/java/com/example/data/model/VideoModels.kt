@@ -1,0 +1,82 @@
+package com.example.data.model
+
+enum class VideoQuality {
+    HD,
+    SD,
+}
+
+enum class AppLanguage {
+    BENGALI,
+    ENGLISH,
+}
+
+enum class ThemeMode {
+    SYSTEM,
+    DARK,
+    LIGHT,
+}
+
+enum class LibraryFilter {
+    ALL,
+    GALLERY_SAVED,
+    HD_ONLY,
+}
+
+data class ExtractedVideoInfo(
+    val sourceUrl: String,
+    val resolvedUrl: String,
+    val title: String,
+    val author: String,
+    val thumbnailUrl: String?,
+    val durationMs: Long,
+    val hdUrl: String?,
+    val sdUrl: String?,
+    val hdSizeBytes: Long?,
+    val sdSizeBytes: Long?,
+) {
+    val hasHd: Boolean get() = !hdUrl.isNullOrBlank()
+    val hasSd: Boolean get() = !sdUrl.isNullOrBlank()
+
+    fun streamUrlFor(quality: VideoQuality): String? = when (quality) {
+        VideoQuality.HD -> hdUrl ?: sdUrl
+        VideoQuality.SD -> sdUrl ?: hdUrl
+    }
+
+    fun effectiveQuality(preferred: VideoQuality): VideoQuality = when (preferred) {
+        VideoQuality.HD -> if (hasHd) VideoQuality.HD else VideoQuality.SD
+        VideoQuality.SD -> if (hasSd) VideoQuality.SD else VideoQuality.HD
+    }
+}
+
+sealed interface DownloadTaskState {
+    data object Idle : DownloadTaskState
+    data object Extracting : DownloadTaskState
+    data class Ready(val info: ExtractedVideoInfo) : DownloadTaskState
+    data class Downloading(
+        val title: String,
+        val quality: VideoQuality,
+        val progress: Float,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+    ) : DownloadTaskState
+    data class SavingToGallery(val title: String) : DownloadTaskState
+    data class Completed(val videoId: Long, val title: String, val savedToGallery: Boolean) : DownloadTaskState
+    data class Error(val errorType: ExtractionErrorType, val detail: String? = null) : DownloadTaskState
+}
+
+enum class ExtractionErrorType {
+    EMPTY_URL,
+    INVALID_URL,
+    NETWORK_ERROR,
+    NO_VIDEO_FOUND,
+    PRIVATE_OR_LOGIN_REQUIRED,
+    DOWNLOAD_FAILED,
+    GALLERY_PERMISSION_REQUIRED,
+}
+
+data class UserPreferences(
+    val language: AppLanguage = AppLanguage.BENGALI,
+    val defaultQuality: VideoQuality = VideoQuality.HD,
+    val autoSaveToGallery: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+)

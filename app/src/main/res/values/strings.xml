@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">ClipVault</string>
+    <string name="app_tagline">Fast Social Video Saver &amp; Player</string>
+    <string name="share_video_chooser">Share Video</string>
+    <string name="open_video_chooser">Open Video</string>
+    <string name="error_invalid_url">Please enter a valid Facebook video or reel link.</string>
+    <string name="error_network">Network error occurred while fetching video details.</string>
+    <string name="error_extraction_failed">Could not find a downloadable public video stream at this link. Private or friends-only posts require login.</string>
+</resources>

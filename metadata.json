@@ -1,0 +1,6 @@
+{
+  "name": "ClipVault",
+  "description": "Download Facebook videos and reels, play them in a built-in Media3 player, and save directly to the device gallery, with GitHub Release CI/CD workflow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
