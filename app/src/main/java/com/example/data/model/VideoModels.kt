@@ -59,6 +59,15 @@ sealed interface DownloadTaskState {
         val downloadedBytes: Long,
         val totalBytes: Long,
     ) : DownloadTaskState
+    data class Paused(
+        val info: ExtractedVideoInfo,
+        val quality: VideoQuality,
+        val saveToGallery: Boolean,
+        val partFilePath: String,
+        val progress: Float,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+    ) : DownloadTaskState
     data class SavingToGallery(val title: String) : DownloadTaskState
     data class Completed(val videoId: Long, val title: String, val savedToGallery: Boolean) : DownloadTaskState
     data class Error(val errorType: ExtractionErrorType, val detail: String? = null) : DownloadTaskState

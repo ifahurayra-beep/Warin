@@ -38,9 +38,11 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Sd
 import androidx.compose.material.icons.rounded.Search
@@ -105,6 +107,9 @@ fun HomeScreen(
     onSelectQuality: (VideoQuality) -> Unit,
     onToggleSaveToGallery: (Boolean) -> Unit,
     onStartDownload: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onResumeDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
     onToggleLanguage: () -> Unit,
     onOpenPlayer: (Long) -> Unit,
     onExportToGallery: (DownloadedVideoEntity) -> Unit,
@@ -235,6 +240,7 @@ fun HomeScreen(
                                 },
                                 enabled = taskState !is DownloadTaskState.Extracting &&
                                     taskState !is DownloadTaskState.Downloading &&
+                                    taskState !is DownloadTaskState.Paused &&
                                     taskState !is DownloadTaskState.SavingToGallery,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
@@ -291,7 +297,18 @@ fun HomeScreen(
                             )
                         }
                         is DownloadTaskState.Downloading -> {
-                            DownloadProgressCard(state = taskState)
+                            DownloadProgressCard(
+                                state = taskState,
+                                onPauseClick = onPauseDownload,
+                                onCancelClick = onCancelDownload,
+                            )
+                        }
+                        is DownloadTaskState.Paused -> {
+                            DownloadPausedCard(
+                                state = taskState,
+                                onResumeClick = onResumeDownload,
+                                onCancelClick = onCancelDownload,
+                            )
                         }
                         is DownloadTaskState.SavingToGallery -> {
                             SavingGalleryCard(title = taskState.title)
@@ -716,7 +733,11 @@ private fun QualityOptionTile(
 }
 
 @Composable
-private fun DownloadProgressCard(state: DownloadTaskState.Downloading) {
+private fun DownloadProgressCard(
+    state: DownloadTaskState.Downloading,
+    onPauseClick: () -> Unit,
+    onCancelClick: () -> Unit,
+) {
     val strings = LocalAppStrings.current
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -788,6 +809,164 @@ private fun DownloadProgressCard(state: DownloadTaskState.Downloading) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onPauseClick,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("pause_download_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(text = strings.pauseDownloadButton)
+                }
+
+                OutlinedButton(
+                    onClick = onCancelClick,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("cancel_download_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(text = strings.cancelDownloadButton)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadPausedCard(
+    state: DownloadTaskState.Paused,
+    onResumeClick: () -> Unit,
+    onCancelClick: () -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
+        modifier = Modifier.testTag("download_paused_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = strings.downloadPausedLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+                BadgeChip(
+                    text = state.quality.name,
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+            }
+
+            Text(
+                text = state.info.title,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (state.progress >= 0f) {
+                LinearProgressIndicator(
+                    progress = { state.progress },
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "${(state.progress * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                    Text(
+                        text = "${FormatUtils.formatFileSize(state.downloadedBytes)} / ${FormatUtils.formatFileSize(state.totalBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                Text(
+                    text = FormatUtils.formatFileSize(state.downloadedBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = onResumeClick,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("resume_download_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(text = strings.resumeDownloadButton)
+                }
+
+                OutlinedButton(
+                    onClick = onCancelClick,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .minimumInteractiveComponentSize()
+                        .testTag("cancel_paused_download_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(text = strings.cancelDownloadButton)
+                }
             }
         }
     }

@@ -13,15 +13,19 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.media.GalleryExporter
 import com.example.data.model.AppLanguage
 import com.example.data.model.DownloadTaskState
+import com.example.data.model.ExtractedVideoInfo
 import com.example.data.model.ExtractionErrorType
 import com.example.data.model.LibraryFilter
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserPreferences
 import com.example.data.model.VideoQuality
+import com.example.data.network.DownloadControlHandle
 import com.example.data.network.ExtractionResult
 import com.example.data.network.FacebookVideoExtractor
 import com.example.data.network.VideoDownloadManager
+import com.example.data.repository.DownloadSaveResult
 import com.example.data.repository.VideoRepository
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -115,6 +119,7 @@ class MainViewModel(
     )
 
     private var activeJob: Job? = null
+    private var activeDownloadControl: DownloadControlHandle? = null
     private var pendingGalleryExportVideo: DownloadedVideoEntity? = null
 
     init {
@@ -134,7 +139,8 @@ class MainViewModel(
 
     fun clearUrl() {
         _urlInput.value = ""
-        if (_taskState.value !is DownloadTaskState.Downloading) {
+        val state = _taskState.value
+        if (state !is DownloadTaskState.Downloading && state !is DownloadTaskState.Paused) {
             _taskState.value = DownloadTaskState.Idle
         }
     }
@@ -188,45 +194,134 @@ class MainViewModel(
         }
 
         val effectiveQuality = info.effectiveQuality(_selectedQuality.value)
+        val partFile = repository.createPartFile(info.title)
+        launchDownloadJob(
+            info = info,
+            effectiveQuality = effectiveQuality,
+            wantsGallery = wantsGallery,
+            partFile = partFile,
+            initialDownloaded = 0L,
+            initialTotal = 0L,
+        )
+    }
+
+    fun pauseDownload() {
+        if (_taskState.value is DownloadTaskState.Downloading) {
+            activeDownloadControl?.requestPause()
+        }
+    }
+
+    fun resumeDownload(hasLegacyWritePermission: Boolean) {
+        val pausedState = _taskState.value as? DownloadTaskState.Paused ?: return
+        if (pausedState.saveToGallery && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !hasLegacyWritePermission) {
+            viewModelScope.launch {
+                _events.emit(UiEvent.RequestLegacyWritePermission)
+            }
+            return
+        }
+        launchDownloadJob(
+            info = pausedState.info,
+            effectiveQuality = pausedState.quality,
+            wantsGallery = pausedState.saveToGallery,
+            partFile = File(pausedState.partFilePath),
+            initialDownloaded = pausedState.downloadedBytes,
+            initialTotal = pausedState.totalBytes,
+        )
+    }
+
+    fun cancelDownload() {
+        val state = _taskState.value
+        when (state) {
+            is DownloadTaskState.Downloading -> {
+                activeDownloadControl?.requestCancel()
+            }
+            is DownloadTaskState.Paused -> {
+                repository.discardPartFile(state.partFilePath)
+                _taskState.value = DownloadTaskState.Ready(state.info)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun launchDownloadJob(
+        info: ExtractedVideoInfo,
+        effectiveQuality: VideoQuality,
+        wantsGallery: Boolean,
+        partFile: File,
+        initialDownloaded: Long,
+        initialTotal: Long,
+    ) {
+        val controlHandle = DownloadControlHandle()
+        activeDownloadControl = controlHandle
         activeJob?.cancel()
         activeJob = viewModelScope.launch {
+            val initialProgress = if (initialTotal > 0L) {
+                (initialDownloaded.toFloat() / initialTotal.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
             _taskState.value = DownloadTaskState.Downloading(
                 title = info.title,
                 quality = effectiveQuality,
-                progress = 0f,
-                downloadedBytes = 0L,
-                totalBytes = 0L,
+                progress = initialProgress,
+                downloadedBytes = initialDownloaded,
+                totalBytes = initialTotal,
             )
 
-            val outcome = repository.downloadAndSave(
-                info = info,
-                selectedQuality = effectiveQuality,
-                saveToGallery = wantsGallery,
-                onProgress = { progress, downloaded, total ->
-                    _taskState.value = DownloadTaskState.Downloading(
-                        title = info.title,
-                        quality = effectiveQuality,
-                        progress = progress,
-                        downloadedBytes = downloaded,
-                        totalBytes = total,
+            when (
+                val outcome = repository.downloadAndSave(
+                    info = info,
+                    selectedQuality = effectiveQuality,
+                    saveToGallery = wantsGallery,
+                    partFile = partFile,
+                    controlHandle = controlHandle,
+                    onProgress = { progress, downloaded, total ->
+                        _taskState.value = DownloadTaskState.Downloading(
+                            title = info.title,
+                            quality = effectiveQuality,
+                            progress = progress,
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                        )
+                    },
+                    onSavingGallery = {
+                        _taskState.value = DownloadTaskState.SavingToGallery(info.title)
+                    },
+                )
+            ) {
+                is DownloadSaveResult.Completed -> {
+                    val savedEntity = outcome.video
+                    _taskState.value = DownloadTaskState.Completed(
+                        videoId = savedEntity.id,
+                        title = savedEntity.title,
+                        savedToGallery = savedEntity.isSavedInGallery,
                     )
-                },
-                onSavingGallery = {
-                    _taskState.value = DownloadTaskState.SavingToGallery(info.title)
-                },
-            )
-
-            outcome.onSuccess { savedEntity ->
-                _taskState.value = DownloadTaskState.Completed(
-                    videoId = savedEntity.id,
-                    title = savedEntity.title,
-                    savedToGallery = savedEntity.isSavedInGallery,
-                )
-            }.onFailure { err ->
-                _taskState.value = DownloadTaskState.Error(
-                    ExtractionErrorType.DOWNLOAD_FAILED,
-                    err.localizedMessage,
-                )
+                }
+                is DownloadSaveResult.Paused -> {
+                    val progress = if (outcome.totalBytes > 0L) {
+                        (outcome.downloadedBytes.toFloat() / outcome.totalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        -1f
+                    }
+                    _taskState.value = DownloadTaskState.Paused(
+                        info = info,
+                        quality = effectiveQuality,
+                        saveToGallery = wantsGallery,
+                        partFilePath = outcome.partFilePath,
+                        progress = progress,
+                        downloadedBytes = outcome.downloadedBytes,
+                        totalBytes = outcome.totalBytes,
+                    )
+                }
+                DownloadSaveResult.Cancelled -> {
+                    _taskState.value = DownloadTaskState.Ready(info)
+                }
+                is DownloadSaveResult.Failed -> {
+                    _taskState.value = DownloadTaskState.Error(
+                        ExtractionErrorType.DOWNLOAD_FAILED,
+                        outcome.error.localizedMessage,
+                    )
+                }
             }
         }
     }
@@ -255,6 +350,8 @@ class MainViewModel(
                 exportToGallery(pending, hasLegacyWritePermission = true)
             } else if (_taskState.value is DownloadTaskState.Ready) {
                 startDownload(hasLegacyWritePermission = true)
+            } else if (_taskState.value is DownloadTaskState.Paused) {
+                resumeDownload(hasLegacyWritePermission = true)
             }
         } else {
             viewModelScope.launch {

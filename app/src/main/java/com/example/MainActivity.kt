@@ -317,6 +317,9 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
                             onSelectQuality = viewModel::selectQuality,
                             onToggleSaveToGallery = viewModel::setSaveDirectlyToGallery,
                             onStartDownload = { viewModel.startDownload(hasLegacyWritePermission()) },
+                            onPauseDownload = viewModel::pauseDownload,
+                            onResumeDownload = { viewModel.resumeDownload(hasLegacyWritePermission()) },
+                            onCancelDownload = viewModel::cancelDownload,
                             onToggleLanguage = viewModel::toggleLanguage,
                             onOpenPlayer = { videoId -> navController.navigate(PlayerRoute(videoId)) },
                             onExportToGallery = { video ->
