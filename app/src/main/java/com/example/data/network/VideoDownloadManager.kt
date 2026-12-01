@@ -79,6 +79,7 @@ class VideoDownloadManager(
         title: String,
         partFile: File = createPartFile(title),
         controlHandle: DownloadControlHandle = DownloadControlHandle(),
+        extraHeaders: Map<String, String> = emptyMap(),
         onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): DownloadExecutionResult = withContext(Dispatchers.IO) {
         val finalName = partFile.name.removeSuffix(".part").let {
@@ -107,6 +108,10 @@ class VideoDownloadManager(
                         "User-Agent",
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
                     )
+
+                extraHeaders.forEach { (key, value) ->
+                    requestBuilder.header(key, value)
+                }
 
                 if (!attemptFromScratch && existingBytes > 0L) {
                     requestBuilder.header("Range", "bytes=$existingBytes-")

@@ -24,6 +24,13 @@ enum class LibraryFilter {
     AUDIO_ONLY,
 }
 
+enum class MediaPlatform(val displayName: String) {
+    FACEBOOK("Facebook"),
+    INSTAGRAM("Instagram"),
+    PINTEREST("Pinterest"),
+    TIKTOK("TikTok"),
+}
+
 data class ExtractedVideoInfo(
     val sourceUrl: String,
     val resolvedUrl: String,
@@ -35,6 +42,8 @@ data class ExtractedVideoInfo(
     val sdUrl: String?,
     val hdSizeBytes: Long?,
     val sdSizeBytes: Long?,
+    val platform: MediaPlatform = MediaPlatform.FACEBOOK,
+    val requestHeaders: Map<String, String> = emptyMap(),
 ) {
     val hasHd: Boolean get() = !hdUrl.isNullOrBlank()
     val hasSd: Boolean get() = !sdUrl.isNullOrBlank()
@@ -86,6 +95,7 @@ sealed interface DownloadTaskState {
 enum class ExtractionErrorType {
     EMPTY_URL,
     INVALID_URL,
+    YOUTUBE_NOT_SUPPORTED,
     NETWORK_ERROR,
     NO_VIDEO_FOUND,
     PRIVATE_OR_LOGIN_REQUIRED,

@@ -21,7 +21,7 @@ import com.example.data.model.UserPreferences
 import com.example.data.model.VideoQuality
 import com.example.data.network.DownloadControlHandle
 import com.example.data.network.ExtractionResult
-import com.example.data.network.FacebookVideoExtractor
+import com.example.data.network.SocialMediaExtractor
 import com.example.data.network.VideoDownloadManager
 import com.example.data.repository.DownloadSaveResult
 import com.example.data.repository.VideoRepository
@@ -432,7 +432,7 @@ class MainViewModel(
                 val db = ClipVaultDatabase.getInstance(app)
                 val repo = VideoRepository(
                     videoDao = db.videoDao(),
-                    extractor = FacebookVideoExtractor(),
+                    extractor = SocialMediaExtractor(),
                     downloadManager = VideoDownloadManager(app),
                     galleryExporter = GalleryExporter(app),
                 )

@@ -571,6 +571,11 @@ private fun VideoReadyPreviewCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    BadgeChip(
+                        text = info.platform.displayName,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                     Text(
                         text = info.title,
                         style = MaterialTheme.typography.titleMedium,

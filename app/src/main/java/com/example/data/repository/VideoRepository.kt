@@ -10,7 +10,7 @@ import com.example.data.model.VideoQuality
 import com.example.data.network.DownloadControlHandle
 import com.example.data.network.DownloadExecutionResult
 import com.example.data.network.ExtractionResult
-import com.example.data.network.FacebookVideoExtractor
+import com.example.data.network.SocialMediaExtractor
 import com.example.data.network.VideoDownloadManager
 import kotlinx.coroutines.flow.Flow
 import java.io.File
@@ -28,7 +28,7 @@ sealed interface DownloadSaveResult {
 
 class VideoRepository(
     private val videoDao: VideoDao,
-    private val extractor: FacebookVideoExtractor,
+    private val extractor: SocialMediaExtractor,
     private val downloadManager: VideoDownloadManager,
     private val galleryExporter: GalleryExporter,
     private val audioExtractor: AudioExtractor = AudioExtractor(),
@@ -69,6 +69,7 @@ class VideoRepository(
                 title = info.title,
                 partFile = partFile,
                 controlHandle = controlHandle,
+                extraHeaders = info.requestHeaders,
                 onProgress = onProgress,
             )
         ) {
