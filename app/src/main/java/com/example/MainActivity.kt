@@ -162,6 +162,7 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val libraryFilter by viewModel.libraryFilter.collectAsStateWithLifecycle()
     val browserCurrentUrl by viewModel.browserCurrentUrl.collectAsStateWithLifecycle()
+    val browserScanState by viewModel.browserScanState.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
 
     val legacyWritePermissionLauncher = rememberLauncherForActivityResult(
@@ -350,24 +351,24 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
                         BrowserScreen(
                             initialUrl = browserCurrentUrl,
                             taskState = taskState,
+                            scanState = browserScanState,
                             selectedQuality = selectedQuality,
                             saveDirectlyToGallery = saveDirectlyToGallery,
                             onUpdateBrowserUrl = viewModel::updateBrowserCurrentUrl,
-                            onSelectQuality = viewModel::selectQuality,
-                            onToggleSaveToGallery = viewModel::setSaveDirectlyToGallery,
-                            onStartExtractedDownload = { viewModel.startDownload(hasLegacyWritePermission()) },
+                            onScanBrowserPage = viewModel::scanBrowserPage,
+                            onClearBrowserScan = viewModel::clearBrowserScan,
                             onPauseDownload = viewModel::pauseDownload,
                             onResumeDownload = { viewModel.resumeDownload(hasLegacyWritePermission()) },
                             onCancelDownload = viewModel::cancelDownload,
                             onOpenPlayer = { videoId -> navController.navigate(PlayerRoute(videoId)) },
-                            onInspectBrowserPage = viewModel::extractFromBrowserPage,
-                            onDownloadDetectedStream = { stream, headers, quality, saveToGallery ->
+                            onDownloadDetectedStream = { stream, headers, quality, saveToGallery, skipEmbeddedAds ->
                                 viewModel.startDirectBrowserDownload(
                                     stream = stream,
                                     headers = headers,
                                     quality = quality,
                                     saveToGallery = saveToGallery,
                                     hasLegacyWritePermission = hasLegacyWritePermission(),
+                                    skipEmbeddedAds = skipEmbeddedAds,
                                 )
                             },
                             onShowYoutubeBlocked = {

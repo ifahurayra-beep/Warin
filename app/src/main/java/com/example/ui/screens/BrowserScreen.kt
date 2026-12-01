@@ -24,6 +24,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,6 +45,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -54,18 +57,20 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -75,6 +80,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -102,6 +108,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -114,14 +121,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.data.model.BrowserDetectedStream
+import com.example.data.model.BrowserScanFilter
+import com.example.data.model.BrowserScanUiState
 import com.example.data.model.DownloadTaskState
-import com.example.data.model.MediaPlatform
+import com.example.data.model.StreamCategory
+import com.example.data.model.StreamFormat
 import com.example.data.model.VideoQuality
+import com.example.data.network.BrowserStreamClassifier
 import com.example.ui.localization.FormatUtils
 import com.example.ui.localization.LocalAppStrings
+import com.example.ui.theme.AmberContainerLight
+import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.EmeraldContainerDark
+import com.example.ui.theme.EmeraldContainerLight
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.MonoFontFamily
+import org.json.JSONTokener
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -184,7 +201,8 @@ private val VIDEO_OBSERVER_JS = """
                             var entries = window.performance.getEntriesByType('resource');
                             for (var k = 0; k < entries.length; k++) {
                                 var name = entries[k].name || '';
-                                if (name.indexOf('.mp4') !== -1 && name.indexOf('bytestart=') === -1 && name.indexOf('byteend=') === -1) {
+                                if ((name.indexOf('.mp4') !== -1 || name.indexOf('.m3u8') !== -1) &&
+                                    name.indexOf('bytestart=') === -1 && name.indexOf('byteend=') === -1) {
                                     window.__clipVaultReport(name);
                                 }
                             }
@@ -215,28 +233,179 @@ private val VIDEO_OBSERVER_JS = """
     })();
 """.trimIndent()
 
+private val DEEP_SCAN_JS = """
+    (function() {
+        var found = {};
+        var results = [];
+        var pageTitle = document.title || '';
+        var ogImgEl = document.querySelector('meta[property="og:image"], meta[name="twitter:image"]');
+        var fallbackPoster = ogImgEl ? (ogImgEl.content || '') : '';
+
+        function addCandidate(rawUrl, info) {
+            if (!rawUrl || typeof rawUrl !== 'string') return;
+            var u = rawUrl.trim().replace(/&amp;/g, '&').replace(/\\u002F/gi, '/').replace(/\\\//g, '/');
+            if (!u.startsWith('http://') && !u.startsWith('https://')) return;
+            if (u.indexOf('bytestart=') !== -1 || u.indexOf('byteend=') !== -1) return;
+            if (!found[u]) {
+                found[u] = {
+                    url: u,
+                    title: (info && info.title) || pageTitle,
+                    poster: (info && info.poster) || fallbackPoster,
+                    duration: (info && info.duration) || -1,
+                    width: (info && info.width) || 0,
+                    height: (info && info.height) || 0,
+                    isAdDom: !!(info && info.isAdDom),
+                    adReason: (info && info.adReason) || '',
+                    isPreview: !!(info && info.isPreview)
+                };
+                results.push(found[u]);
+            } else if (info) {
+                if (info.duration > 0 && found[u].duration <= 0) found[u].duration = info.duration;
+                if (info.width > 0 && found[u].width <= 0) found[u].width = info.width;
+                if (info.height > 0 && found[u].height <= 0) found[u].height = info.height;
+                if (info.poster && !found[u].poster) found[u].poster = info.poster;
+                if (info.isAdDom) {
+                    found[u].isAdDom = true;
+                    found[u].adReason = info.adReason || found[u].adReason;
+                }
+            }
+        }
+
+        function detectAdDom(el) {
+            var adRe = /(ima-ad|google-ima|ad-container|ad-player|ad-overlay|video-ad|preroll|pre-roll|midroll|mid-roll|postroll|sponsored|advertisement|doubleclick|googlesyndication|vast|vpaid|teads|taboola|outbrain|mgid|adsterra|exoclick|promo-video)/i;
+            var cur = el;
+            for (var depth = 0; cur && depth < 6; depth++) {
+                var cls = (cur.className && typeof cur.className === 'string') ? cur.className : '';
+                var id = cur.id || '';
+                var aria = cur.getAttribute ? (cur.getAttribute('aria-label') || '') : '';
+                var dataAd = cur.getAttribute ? ((cur.getAttribute('data-ad') || '') + ' ' + (cur.getAttribute('data-ad-status') || '')) : '';
+                var combined = id + ' ' + cls + ' ' + aria + ' ' + dataAd;
+                var m = adRe.exec(combined);
+                if (m) {
+                    return { isAdDom: true, adReason: 'Ad player (' + m[1] + ')' };
+                }
+                if (depth <= 2 && cur.innerText && cur.innerText.length < 180) {
+                    if (/^\s*(sponsored|advertisement|skip ad|ad\s*\u00b7)/i.test(cur.innerText)) {
+                        return { isAdDom: true, adReason: 'Sponsored / Ad label' };
+                    }
+                }
+                cur = cur.parentElement;
+            }
+            return { isAdDom: false, adReason: '' };
+        }
+
+        function scanDoc(doc) {
+            try {
+                var videos = doc.querySelectorAll('video');
+                for (var i = 0; i < videos.length; i++) {
+                    var v = videos[i];
+                    var adCtx = detectAdDom(v);
+                    var dur = (v.duration && isFinite(v.duration)) ? v.duration : -1;
+                    var w = v.videoWidth || v.clientWidth || 0;
+                    var h = v.videoHeight || v.clientHeight || 0;
+                    var isPreview = !!(v.muted && v.loop && w > 0 && w < 300 && dur > 0 && dur <= 8);
+                    var vTitle = v.getAttribute('title') || v.getAttribute('aria-label') || pageTitle;
+                    var vInfo = {
+                        title: vTitle,
+                        poster: v.poster || fallbackPoster,
+                        duration: dur,
+                        width: w,
+                        height: h,
+                        isAdDom: adCtx.isAdDom,
+                        adReason: adCtx.adReason,
+                        isPreview: isPreview
+                    };
+                    if (v.currentSrc) addCandidate(v.currentSrc, vInfo);
+                    if (v.src) addCandidate(v.src, vInfo);
+                    var sources = v.querySelectorAll('source');
+                    for (var j = 0; j < sources.length; j++) {
+                        if (sources[j].src) addCandidate(sources[j].src, vInfo);
+                    }
+                }
+                var metas = doc.querySelectorAll('meta[property^="og:video"], meta[name="twitter:player:stream"]');
+                for (var m = 0; m < metas.length; m++) {
+                    if (metas[m].content) addCandidate(metas[m].content, { title: pageTitle, poster: fallbackPoster });
+                }
+                var ldScripts = doc.querySelectorAll('script[type="application/ld+json"]');
+                for (var s = 0; s < ldScripts.length; s++) {
+                    var txt = ldScripts[s].textContent || '';
+                    var urlMatches = txt.match(/https?:\/\/[^\s"'<>]+?\.(mp4|m3u8)(\?[^\s"'<>]*)?/gi);
+                    if (urlMatches) {
+                        for (var u = 0; u < urlMatches.length; u++) addCandidate(urlMatches[u], null);
+                    }
+                }
+                var htmlText = doc.documentElement ? doc.documentElement.innerHTML : '';
+                if (htmlText && htmlText.length < 1500000) {
+                    var rawMedia = htmlText.match(/https?:(?:\\\/|\/){2}[^\s"'<>\\]+?\.(mp4|m3u8)(\?[^\s"'<>\\]*)?/gi);
+                    if (rawMedia) {
+                        for (var r = 0; r < rawMedia.length && r < 25; r++) {
+                            addCandidate(rawMedia[r], null);
+                        }
+                    }
+                }
+            } catch (e) {}
+        }
+
+        scanDoc(document);
+        try {
+            var iframes = document.querySelectorAll('iframe');
+            for (var f = 0; f < iframes.length; f++) {
+                try {
+                    if (iframes[f].contentDocument) scanDoc(iframes[f].contentDocument);
+                } catch (crossOriginErr) {}
+            }
+        } catch (e) {}
+
+        try {
+            if (window.performance && window.performance.getEntriesByType) {
+                var entries = window.performance.getEntriesByType('resource');
+                for (var k = 0; k < entries.length; k++) {
+                    var name = (entries[k].name || '');
+                    var lower = name.toLowerCase();
+                    if (lower.indexOf('.mp4') !== -1 || lower.indexOf('.m3u8') !== -1 ||
+                        lower.indexOf('.m4v') !== -1 || lower.indexOf('.webm') !== -1 ||
+                        (lower.indexOf('fbcdn.net') !== -1 && (lower.indexOf('video') !== -1 || lower.indexOf('/v/t') !== -1)) ||
+                        (lower.indexOf('cdninstagram.com') !== -1 && lower.indexOf('.mp4') !== -1) ||
+                        lower.indexOf('twimg.com/ext_tw_video') !== -1 ||
+                        lower.indexOf('tiktokcdn') !== -1) {
+                        addCandidate(name, null);
+                    }
+                }
+            }
+        } catch (e) {}
+
+        return JSON.stringify(results);
+    })();
+""".trimIndent()
+
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun BrowserScreen(
     initialUrl: String?,
     taskState: DownloadTaskState,
+    scanState: BrowserScanUiState,
     selectedQuality: VideoQuality,
     saveDirectlyToGallery: Boolean,
     onUpdateBrowserUrl: (String?) -> Unit,
-    onSelectQuality: (VideoQuality) -> Unit,
-    onToggleSaveToGallery: (Boolean) -> Unit,
-    onStartExtractedDownload: () -> Unit,
+    onScanBrowserPage: (
+        pageUrl: String,
+        pageTitle: String,
+        jsCandidatesJson: String?,
+        networkUrls: List<String>,
+        headers: Map<String, String>,
+    ) -> Unit,
+    onClearBrowserScan: () -> Unit,
     onPauseDownload: () -> Unit,
     onResumeDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onOpenPlayer: (Long) -> Unit,
-    onInspectBrowserPage: (pageUrl: String, headers: Map<String, String>) -> Unit,
     onDownloadDetectedStream: (
         stream: BrowserDetectedStream,
         headers: Map<String, String>,
         quality: VideoQuality,
         saveToGallery: Boolean,
+        skipEmbeddedAds: Boolean,
     ) -> Unit,
     onShowYoutubeBlocked: () -> Unit,
     modifier: Modifier = Modifier,
@@ -261,10 +430,12 @@ fun BrowserScreen(
     var customVideoView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-    val detectedStreams = remember { mutableStateListOf<BrowserDetectedStream>() }
+    val detectedNetworkUrls = remember { mutableStateListOf<String>() }
     var showDownloadSheet by remember { mutableStateOf(false) }
     var sheetQuality by remember { mutableStateOf(selectedQuality) }
     var sheetSaveToGallery by remember { mutableStateOf(saveDirectlyToGallery) }
+    var sheetSkipEmbeddedAds by remember { mutableStateOf(true) }
+    var scanFilter by remember { mutableStateOf(BrowserScanFilter.ALL) }
     var lastPageHost by remember { mutableStateOf<String?>(null) }
 
     val closePopup: () -> Unit = {
@@ -277,26 +448,63 @@ fun BrowserScreen(
         CookieManager.getInstance().flush()
     }
 
-    val addDetectedUrl: (String, String?) -> Unit = { rawUrl, titleHint ->
-        val cleanUrl = rawUrl.trim()
-        if (isSniffableVideoUrl(cleanUrl) && !isYouTubeOrBlockedHost(cleanUrl)) {
-            val activePage = currentPageUrl.orEmpty()
-            val resolvedTitle = titleHint?.takeIf { it.isNotBlank() }
-                ?: pageTitle.takeIf { it.isNotBlank() }
-                ?: "Web Video"
-            if (detectedStreams.none { it.url == cleanUrl }) {
-                detectedStreams.add(
-                    0,
-                    BrowserDetectedStream(
-                        url = cleanUrl,
-                        title = resolvedTitle.take(100),
-                        pageUrl = activePage.ifBlank { cleanUrl },
-                        label = describeStreamLabel(cleanUrl),
-                        platform = detectHostPlatform(activePage.ifBlank { cleanUrl }),
-                    )
+    val buildHeadersForUrl: (String, String) -> Map<String, String> = { targetUrl, pageUrl ->
+        val cm = CookieManager.getInstance()
+        val targetCookie = cm.getCookie(targetUrl).orEmpty()
+        val pageCookie = cm.getCookie(pageUrl).orEmpty()
+        val mergedCookie = when {
+            targetCookie.isNotBlank() && pageCookie.isNotBlank() && targetCookie != pageCookie ->
+                "$targetCookie; $pageCookie"
+            targetCookie.isNotBlank() -> targetCookie
+            else -> pageCookie
+        }
+        buildMap {
+            put("User-Agent", activeUserAgent)
+            if (pageUrl.startsWith("http")) {
+                put("Referer", pageUrl)
+            }
+            if (mergedCookie.isNotBlank()) {
+                put("Cookie", mergedCookie)
+            }
+        }
+    }
+
+    val triggerDeepScan: (String) -> Unit = { activePage ->
+        val headers = buildHeadersForUrl(activePage, activePage)
+        val wv = webViewRef
+        if (wv != null) {
+            wv.evaluateJavascript(VIDEO_OBSERVER_JS, null)
+            wv.evaluateJavascript(DEEP_SCAN_JS) { rawJson ->
+                val unquoted = runCatching {
+                    val parsed = JSONTokener(rawJson).nextValue()
+                    parsed as? String ?: rawJson
+                }.getOrDefault(rawJson)
+                onScanBrowserPage(
+                    activePage,
+                    pageTitle,
+                    unquoted,
+                    detectedNetworkUrls.toList(),
+                    headers,
                 )
-                if (detectedStreams.size > 15) {
-                    detectedStreams.removeAt(detectedStreams.lastIndex)
+            }
+        } else {
+            onScanBrowserPage(
+                activePage,
+                pageTitle,
+                null,
+                detectedNetworkUrls.toList(),
+                headers,
+            )
+        }
+    }
+
+    val addDetectedUrl: (String) -> Unit = { rawUrl ->
+        val cleanUrl = rawUrl.trim()
+        if (isSniffableVideoUrl(cleanUrl) && !BrowserStreamClassifier.isYouTubeOrBlockedHost(cleanUrl)) {
+            if (!detectedNetworkUrls.contains(cleanUrl)) {
+                detectedNetworkUrls.add(0, cleanUrl)
+                if (detectedNetworkUrls.size > 50) {
+                    detectedNetworkUrls.removeAt(detectedNetworkUrls.lastIndex)
                 }
             }
         }
@@ -311,7 +519,8 @@ fun BrowserScreen(
             addressInput = target
             currentPageUrl = target
             onUpdateBrowserUrl(target)
-            detectedStreams.clear()
+            detectedNetworkUrls.clear()
+            onClearBrowserScan()
             webViewRef?.loadUrl(target)
         }
     }
@@ -554,7 +763,7 @@ fun BrowserScreen(
                                 fun onVideoDetected(url: String?, title: String?) {
                                     if (url.isNullOrBlank()) return
                                     mainHandler.post {
-                                        addDetectedUrl(url, title)
+                                        addDetectedUrl(url)
                                     }
                                 }
                             },
@@ -574,7 +783,8 @@ fun BrowserScreen(
                                 if (!url.isNullOrBlank()) {
                                     val newHost = runCatching { URI(url).host }.getOrNull()
                                     if (url != currentPageUrl && newHost != lastPageHost) {
-                                        detectedStreams.clear()
+                                        detectedNetworkUrls.clear()
+                                        onClearBrowserScan()
                                     }
                                     lastPageHost = newHost
                                     currentPageUrl = url
@@ -593,12 +803,6 @@ fun BrowserScreen(
                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                 super.doUpdateVisitedHistory(view, url, isReload)
                                 if (!url.isNullOrBlank()) {
-                                    if (url != currentPageUrl && !isReload) {
-                                        // On SPAs like Instagram/TikTok Reels, keep only latest 3 streams when scrolling
-                                        while (detectedStreams.size > 3) {
-                                            detectedStreams.removeAt(detectedStreams.lastIndex)
-                                        }
-                                    }
                                     currentPageUrl = url
                                     addressInput = url
                                     onUpdateBrowserUrl(url)
@@ -622,9 +826,9 @@ fun BrowserScreen(
                                 request: WebResourceRequest?,
                             ): WebResourceResponse? {
                                 val reqUrl = request?.url?.toString().orEmpty()
-                                if (isSniffableVideoUrl(reqUrl) && !isYouTubeOrBlockedHost(reqUrl)) {
+                                if (isSniffableVideoUrl(reqUrl) && !BrowserStreamClassifier.isYouTubeOrBlockedHost(reqUrl)) {
                                     mainHandler.post {
-                                        addDetectedUrl(reqUrl, null)
+                                        addDetectedUrl(reqUrl)
                                     }
                                 }
                                 return null
@@ -740,21 +944,23 @@ fun BrowserScreen(
                 )
             }
 
-            // Floating Video Download Button on the corner whenever browsing a webpage
+            // Floating Video Scan Button on the corner whenever browsing a webpage
             if (!showBookmarks && !currentPageUrl.isNullOrBlank()) {
                 val activePage = currentPageUrl.orEmpty()
-                val streamCount = detectedStreams.size
-                val hasDetected = streamCount > 0
+                val scannedForThisPage = scanState.scannedPageUrl == activePage && scanState.hasScannedOnce
+                val badgeCount = if (scannedForThisPage) scanState.streams.size else detectedNetworkUrls.size
+                val hasDetected = badgeCount > 0
 
                 ExtendedFloatingActionButton(
                     onClick = {
-                        if (isYouTubeOrBlockedHost(activePage)) {
+                        if (BrowserStreamClassifier.isYouTubeOrBlockedHost(activePage)) {
                             onShowYoutubeBlocked()
                         } else {
-                            webViewRef?.evaluateJavascript(VIDEO_OBSERVER_JS, null)
                             sheetQuality = selectedQuality
                             sheetSaveToGallery = saveDirectlyToGallery
+                            scanFilter = BrowserScanFilter.ALL
                             showDownloadSheet = true
+                            triggerDeepScan(activePage)
                         }
                     },
                     containerColor = if (hasDetected) EmeraldSuccess else MaterialTheme.colorScheme.primary,
@@ -771,13 +977,13 @@ fun BrowserScreen(
                                         containerColor = Color.White,
                                         contentColor = EmeraldSuccess,
                                     ) {
-                                        Text("$streamCount")
+                                        Text("$badgeCount")
                                     }
                                 }
                             },
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Download,
+                                imageVector = Icons.Rounded.Search,
                                 contentDescription = null,
                             )
                         }
@@ -785,9 +991,9 @@ fun BrowserScreen(
                     text = {
                         Text(
                             text = if (hasDetected) {
-                                strings.browserVideoFoundCount.format(streamCount)
+                                strings.browserScanFoundCount.format(badgeCount)
                             } else {
-                                strings.browserNoVideoFab
+                                strings.browserScanFab
                             },
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -800,26 +1006,18 @@ fun BrowserScreen(
     if (showDownloadSheet) {
         val activePageUrl = currentPageUrl.orEmpty()
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val isDark = isSystemInDarkTheme()
 
-        val buildHeadersForUrl: (String) -> Map<String, String> = { targetUrl ->
-            val cm = CookieManager.getInstance()
-            val targetCookie = cm.getCookie(targetUrl).orEmpty()
-            val pageCookie = cm.getCookie(activePageUrl).orEmpty()
-            val mergedCookie = when {
-                targetCookie.isNotBlank() && pageCookie.isNotBlank() && targetCookie != pageCookie ->
-                    "$targetCookie; $pageCookie"
-                targetCookie.isNotBlank() -> targetCookie
-                else -> pageCookie
-            }
-            buildMap {
-                put("User-Agent", activeUserAgent)
-                if (activePageUrl.startsWith("http")) {
-                    put("Referer", activePageUrl)
-                }
-                if (mergedCookie.isNotBlank()) {
-                    put("Cookie", mergedCookie)
-                }
-            }
+        val allStreams = scanState.streams
+        val mainStreamsCount = allStreams.count { it.category != StreamCategory.AD_VIDEO }
+        val adStreamsCount = allStreams.count { it.category == StreamCategory.AD_VIDEO }
+        val visibleStreams = when (scanFilter) {
+            BrowserScanFilter.ALL -> allStreams
+            BrowserScanFilter.MAIN_ONLY -> allStreams.filter { it.category != StreamCategory.AD_VIDEO }
+            BrowserScanFilter.ADS_ONLY -> allStreams.filter { it.category == StreamCategory.AD_VIDEO }
+        }
+        val hasAnyHlsOrEmbeddedAds = allStreams.any {
+            it.format == StreamFormat.HLS_M3U8 || it.hasEmbeddedAds
         }
 
         ModalBottomSheet(
@@ -829,258 +1027,355 @@ fun BrowserScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
                     .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = strings.browserSheetTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                )
-
-                if (pageTitle.isNotBlank()) {
-                    Text(
-                        text = pageTitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                // If social page inspection succeeded with Ready state
-                if (taskState is DownloadTaskState.Ready && taskState.info.sourceUrl == activePageUrl) {
-                    val info = taskState.info
-                    val effectiveQuality = info.effectiveQuality(selectedQuality)
-                    Text(
-                        text = "${info.platform.displayName} • ${info.title}",
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = effectiveQuality == VideoQuality.HD,
-                            enabled = info.hasHd,
-                            onClick = { onSelectQuality(VideoQuality.HD) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-                        ) {
-                            Text("HD")
-                        }
-                        SegmentedButton(
-                            selected = effectiveQuality == VideoQuality.SD,
-                            enabled = info.hasSd,
-                            onClick = { onSelectQuality(VideoQuality.SD) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-                        ) {
-                            Text("SD")
-                        }
-                        SegmentedButton(
-                            selected = effectiveQuality == VideoQuality.AUDIO,
-                            onClick = { onSelectQuality(VideoQuality.AUDIO) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-                        ) {
-                            Text("M4A")
+                // Header + Re-Scan button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.browserSheetTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        if (pageTitle.isNotBlank()) {
+                            Text(
+                                text = pageTitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    FilledTonalButton(
+                        onClick = { triggerDeepScan(activePageUrl) },
+                        enabled = !scanState.isScanning && activePageUrl.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("browser_rescan_button"),
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.browserRescanBtn)
+                    }
+                }
+
+                if (scanState.isScanning) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                        )
                         Text(
-                            text = if (effectiveQuality == VideoQuality.AUDIO) {
+                            text = strings.browserScanningTitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                // Filter Chips: All / Main Video (No Ads) / Ad Videos
+                if (allStreams.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = scanFilter == BrowserScanFilter.ALL,
+                            onClick = { scanFilter = BrowserScanFilter.ALL },
+                            label = { Text(strings.browserFilterAll.format(allStreams.size)) },
+                        )
+                        FilterChip(
+                            selected = scanFilter == BrowserScanFilter.MAIN_ONLY,
+                            onClick = { scanFilter = BrowserScanFilter.MAIN_ONLY },
+                            label = { Text(strings.browserFilterMain.format(mainStreamsCount)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                        FilterChip(
+                            selected = scanFilter == BrowserScanFilter.ADS_ONLY,
+                            onClick = { scanFilter = BrowserScanFilter.ADS_ONLY },
+                            label = { Text(strings.browserFilterAds.format(adStreamsCount)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Campaign,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+
+                // Format selector: Video (MP4) vs Audio Only (M4A)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = sheetQuality != VideoQuality.AUDIO,
+                        onClick = { sheetQuality = VideoQuality.HD },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    ) {
+                        Text(strings.browserVideoMp4Option, maxLines = 1)
+                    }
+                    SegmentedButton(
+                        selected = sheetQuality == VideoQuality.AUDIO,
+                        onClick = { sheetQuality = VideoQuality.AUDIO },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    ) {
+                        Text(strings.browserAudioM4aOption, maxLines = 1)
+                    }
+                }
+
+                // Save directly to Gallery/Music toggle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { sheetSaveToGallery = !sheetSaveToGallery },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (sheetQuality == VideoQuality.AUDIO) {
+                                Icons.Rounded.MusicNote
+                            } else {
+                                Icons.Outlined.Collections
+                            },
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                        )
+                        Text(
+                            text = if (sheetQuality == VideoQuality.AUDIO) {
                                 strings.saveAudioDirectly
                             } else {
                                 strings.saveDirectlyToGallery
                             },
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                        Switch(
-                            checked = saveDirectlyToGallery,
-                            onCheckedChange = onToggleSaveToGallery,
-                        )
                     }
+                    Switch(
+                        checked = sheetSaveToGallery,
+                        onCheckedChange = { sheetSaveToGallery = it },
+                    )
+                }
 
-                    Button(
-                        onClick = {
-                            showDownloadSheet = false
-                            onStartExtractedDownload()
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp),
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(strings.downloadNow)
-                    }
-                } else {
-                    // Format selector for detected direct streams
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = sheetQuality != VideoQuality.AUDIO,
-                            onClick = { sheetQuality = VideoQuality.HD },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        ) {
-                            Text(strings.browserVideoMp4Option, maxLines = 1)
-                        }
-                        SegmentedButton(
-                            selected = sheetQuality == VideoQuality.AUDIO,
-                            onClick = { sheetQuality = VideoQuality.AUDIO },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        ) {
-                            Text(strings.browserAudioM4aOption, maxLines = 1)
-                        }
-                    }
-
+                // Ad-segment stripping toggle for HLS streams with SSAI ads
+                if (hasAnyHlsOrEmbeddedAds) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { sheetSaveToGallery = !sheetSaveToGallery },
+                            .clickable { sheetSkipEmbeddedAds = !sheetSkipEmbeddedAds },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (sheetQuality == VideoQuality.AUDIO) {
-                                    Icons.Rounded.MusicNote
-                                } else {
-                                    Icons.Outlined.Collections
-                                },
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = strings.browserSkipEmbeddedAdsLabel,
+                                style = MaterialTheme.typography.bodyMedium,
                             )
                             Text(
-                                text = if (sheetQuality == VideoQuality.AUDIO) {
-                                    strings.saveAudioDirectly
-                                } else {
-                                    strings.saveDirectlyToGallery
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = strings.browserSkipEmbeddedAdsDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Switch(
-                            checked = sheetSaveToGallery,
-                            onCheckedChange = { sheetSaveToGallery = it },
+                            checked = sheetSkipEmbeddedAds,
+                            onCheckedChange = { sheetSkipEmbeddedAds = it },
                         )
                     }
+                }
 
-                    if (detectedStreams.isNotEmpty()) {
-                        Text(
-                            text = strings.browserDetectedStreams,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                if (visibleStreams.isNotEmpty()) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (visibleStreams.size > 2) 280.dp else 180.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        itemsIndexed(visibleStreams) { idx, stream ->
+                            val isAd = stream.category == StreamCategory.AD_VIDEO
+                            val badgeContainer = when (stream.category) {
+                                StreamCategory.MAIN_VIDEO -> if (isDark) EmeraldContainerDark else EmeraldContainerLight
+                                StreamCategory.AD_VIDEO -> AmberContainerLight
+                                StreamCategory.PREVIEW_OR_CLIP -> MaterialTheme.colorScheme.secondaryContainer
+                            }
+                            val badgeContent = when (stream.category) {
+                                StreamCategory.MAIN_VIDEO -> EmeraldSuccess
+                                StreamCategory.AD_VIDEO -> AmberWarning
+                                StreamCategory.PREVIEW_OR_CLIP -> MaterialTheme.colorScheme.onSecondaryContainer
+                            }
+                            val categoryText = when (stream.category) {
+                                StreamCategory.MAIN_VIDEO -> strings.browserBadgeMainVideo
+                                StreamCategory.AD_VIDEO -> strings.browserBadgeAdVideo
+                                StreamCategory.PREVIEW_OR_CLIP -> strings.browserBadgePreview
+                            }
 
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(if (detectedStreams.size > 2) 210.dp else 140.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            itemsIndexed(detectedStreams) { idx, stream ->
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                    modifier = Modifier.fillMaxWidth(),
+                            val metaParts = buildList {
+                                add(stream.label)
+                                stream.resolution?.let { add(it) }
+                                stream.durationSec?.takeIf { it > 0 }?.let { sec ->
+                                    add(FormatUtils.formatDuration(sec * 1000L))
+                                }
+                                stream.sizeBytes?.takeIf { it > 0L }?.let { bytes ->
+                                    add(FormatUtils.formatFileSize(bytes))
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isAd) AmberWarning.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Row(
+                                    // Thumbnail or category icon box
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = badgeContainer,
+                                        modifier = Modifier.size(54.dp),
+                                    ) {
+                                        if (!stream.thumbnailUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = stream.thumbnailUrl,
+                                                contentDescription = stream.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = when {
+                                                        isAd -> Icons.Rounded.Campaign
+                                                        sheetQuality == VideoQuality.AUDIO -> Icons.Rounded.MusicNote
+                                                        else -> Icons.Rounded.Movie
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = badgeContent,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = badgeContainer,
+                                            ) {
+                                                Text(
+                                                    text = categoryText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = badgeContent,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                            if (!isAd && stream.format == StreamFormat.HLS_M3U8 && sheetSkipEmbeddedAds) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                ) {
+                                                    Text(
+                                                        text = strings.browserBadgeAdFreeHls,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Text(
+                                            text = stream.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = metaParts.joinToString(" • ") + (stream.adReason?.let { " • $it" } ?: ""),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            val headers = buildHeadersForUrl(stream.url, activePageUrl)
+                                            val effectiveSkipAds = if (isAd) false else sheetSkipEmbeddedAds
+                                            showDownloadSheet = false
+                                            onDownloadDetectedStream(
+                                                stream,
+                                                headers,
+                                                sheetQuality,
+                                                sheetSaveToGallery,
+                                                effectiveSkipAds,
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("browser_stream_download_$idx"),
                                     ) {
                                         Icon(
-                                            imageVector = if (sheetQuality == VideoQuality.AUDIO) {
-                                                Icons.Rounded.MusicNote
-                                            } else {
-                                                Icons.Rounded.VideoFile
-                                            },
+                                            imageVector = Icons.Rounded.Download,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = stream.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = "${stream.label} • #${idx + 1}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        Button(
-                                            onClick = {
-                                                val headers = buildHeadersForUrl(stream.url)
-                                                showDownloadSheet = false
-                                                onDownloadDetectedStream(
-                                                    stream,
-                                                    headers,
-                                                    sheetQuality,
-                                                    sheetSaveToGallery,
-                                                )
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                            modifier = Modifier.minimumInteractiveComponentSize(),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Download,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(strings.navDownloader)
-                                        }
                                     }
                                 }
                             }
                         }
-                    } else {
-                        Text(
-                            text = strings.browserNoStreamYet,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
-
-                    // Scan current social page using WebView's logged-in cookies
-                    if (detectHostPlatform(activePageUrl) != null) {
-                        FilledTonalButton(
-                            onClick = {
-                                val headers = buildHeadersForUrl(activePageUrl)
-                                onInspectBrowserPage(activePageUrl, headers)
-                            },
-                            enabled = taskState !is DownloadTaskState.Extracting,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                        ) {
-                            if (taskState is DownloadTaskState.Extracting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(strings.fetchingVideo)
-                            } else {
-                                Icon(Icons.Rounded.Search, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(strings.browserInspectPageBtn)
-                            }
-                        }
-                    }
+                } else if (!scanState.isScanning) {
+                    Text(
+                        text = strings.browserNoScanResults,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -1420,52 +1715,31 @@ private fun normalizeBrowserInput(raw: String): String {
     }
 }
 
-private fun isYouTubeOrBlockedHost(rawUrl: String): Boolean {
-    val host = runCatching { URI(rawUrl).host?.lowercase() }.getOrNull() ?: return false
-    return listOf("youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "youtube-nocookie.com")
-        .any { host == it || host.endsWith(".$it") }
-}
-
-private fun detectHostPlatform(rawUrl: String): MediaPlatform? {
-    val host = runCatching { URI(rawUrl).host?.lowercase() }.getOrNull() ?: return null
-    return when {
-        host.contains("facebook.com") || host.contains("fb.watch") || host.contains("fbcdn.net") -> MediaPlatform.FACEBOOK
-        host.contains("instagram.com") || host.contains("instagr.am") || host.contains("cdninstagram.com") -> MediaPlatform.INSTAGRAM
-        host.contains("pinterest.") || host == "pin.it" || host.contains("pinimg.com") -> MediaPlatform.PINTEREST
-        host.contains("tiktok.com") || host.contains("tiktokcdn") -> MediaPlatform.TIKTOK
-        else -> null
-    }
-}
-
 private fun isSniffableVideoUrl(rawUrl: String): Boolean {
     if (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://")) return false
     val lower = rawUrl.lowercase()
     if (lower.contains("bytestart=") || lower.contains("byteend=")) return false
-    if (lower.endsWith(".m3u8") || lower.contains(".m3u8?") || lower.endsWith(".mpd")) return false
+    if (lower.endsWith(".mpd")) return false
     if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") ||
         lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".css") ||
-        lower.endsWith(".js") || lower.endsWith(".woff2")
+        lower.endsWith(".js") || lower.endsWith(".svg") || lower.endsWith(".woff2")
     ) {
         return false
     }
     val path = runCatching { URI(lower).path }.getOrDefault(lower)
-    if (path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".mov") || path.endsWith(".webm")) {
+    if (path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".mov") ||
+        path.endsWith(".webm") || path.endsWith(".m3u8")
+    ) {
         return true
     }
     return lower.contains(".mp4?") ||
+        lower.contains(".m3u8?") ||
+        lower.contains("format=m3u8") ||
+        lower.contains("format=mp4") ||
         (lower.contains("fbcdn.net") && (lower.contains("video") || lower.contains("/v/t"))) ||
         (lower.contains("cdninstagram.com") && lower.contains(".mp4")) ||
+        (lower.contains("twimg.com") && (lower.contains("ext_tw_video") || lower.contains("amplify_video"))) ||
         (lower.contains("pinimg.com") && lower.contains("/videos/")) ||
+        (lower.contains("tiktokcdn") && (lower.contains("video") || lower.contains("mime_type=video"))) ||
         (lower.contains("video") && lower.contains("mime_type=video_mp4"))
-}
-
-private fun describeStreamLabel(rawUrl: String): String {
-    val lower = rawUrl.lowercase()
-    return when {
-        lower.contains("1080") -> "MP4 • 1080p"
-        lower.contains("720") -> "MP4 • 720p"
-        lower.contains("480") -> "MP4 • 480p"
-        lower.contains("360") -> "MP4 • 360p"
-        else -> "Video MP4"
-    }
 }

@@ -9,6 +9,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.URI
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -64,6 +65,8 @@ class VideoDownloadManager(
         .readTimeout(60, TimeUnit.SECONDS)
         .build(),
 ) {
+    private val hlsDownloader = HlsMediaDownloader(client)
+
     private val downloadDir: File
         get() = File(context.filesDir, "videos").apply {
             if (!exists()) mkdirs()
@@ -80,12 +83,27 @@ class VideoDownloadManager(
         partFile: File = createPartFile(title),
         controlHandle: DownloadControlHandle = DownloadControlHandle(),
         extraHeaders: Map<String, String> = emptyMap(),
+        skipEmbeddedAds: Boolean = true,
         onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): DownloadExecutionResult = withContext(Dispatchers.IO) {
         val finalName = partFile.name.removeSuffix(".part").let {
             if (it.endsWith(".mp4")) it else "${sanitizeTitle(title)}_${System.currentTimeMillis()}.mp4"
         }
         val outputFile = File(downloadDir, finalName)
+
+        val enrichedHeaders = buildEnrichedHeaders(extraHeaders)
+        val lowerUrl = streamUrl.lowercase()
+        if (lowerUrl.endsWith(".m3u8") || lowerUrl.contains(".m3u8?") || lowerUrl.contains("format=m3u8")) {
+            return@withContext hlsDownloader.downloadHlsToMp4(
+                playlistUrl = streamUrl,
+                outputFile = outputFile,
+                partFile = partFile,
+                controlHandle = controlHandle,
+                extraHeaders = enrichedHeaders,
+                skipAdSegments = skipEmbeddedAds,
+                onProgress = onProgress,
+            )
+        }
 
         var existingBytes = if (partFile.exists()) partFile.length() else 0L
         var downloaded = existingBytes
@@ -108,8 +126,9 @@ class VideoDownloadManager(
                         "User-Agent",
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
                     )
+                    .header("Accept", "*/*")
 
-                extraHeaders.forEach { (key, value) ->
+                enrichedHeaders.forEach { (key, value) ->
                     requestBuilder.header(key, value)
                 }
 
@@ -131,6 +150,20 @@ class VideoDownloadManager(
 
                     if (!response.isSuccessful) {
                         error("HTTP ${response.code}")
+                    }
+
+                    val contentType = response.header("Content-Type").orEmpty().lowercase()
+                    if (contentType.contains("mpegurl") || contentType.contains("m3u8")) {
+                        partFile.delete()
+                        return@withContext hlsDownloader.downloadHlsToMp4(
+                            playlistUrl = streamUrl,
+                            outputFile = outputFile,
+                            partFile = partFile,
+                            controlHandle = controlHandle,
+                            extraHeaders = enrichedHeaders,
+                            skipAdSegments = skipEmbeddedAds,
+                            onProgress = onProgress,
+                        )
                     }
 
                     val body = response.body ?: error("Empty response body")
@@ -240,11 +273,25 @@ class VideoDownloadManager(
         return totalPart.toLongOrNull()?.takeIf { it > 0L }
     }
 
+    private fun buildEnrichedHeaders(extraHeaders: Map<String, String>): Map<String, String> {
+        val mutable = extraHeaders.toMutableMap()
+        val referer = mutable.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+        if (!referer.isNullOrBlank() && mutable.keys.none { it.equals("Origin", ignoreCase = true) }) {
+            runCatching {
+                val uri = URI(referer)
+                if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) {
+                    mutable["Origin"] = "${uri.scheme}://${uri.host}"
+                }
+            }
+        }
+        return mutable
+    }
+
     private fun sanitizeTitle(title: String): String {
         return title
             .replace(Regex("""[^a-zA-Z0-9_\- ]"""), "")
             .trim()
-            .ifBlank { "fb_video" }
+            .ifBlank { "clipvault_video" }
             .take(40)
     }
 }

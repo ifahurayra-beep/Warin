@@ -73,6 +73,7 @@ class VideoRepository(
                 partFile = partFile,
                 controlHandle = controlHandle,
                 extraHeaders = info.requestHeaders,
+                skipEmbeddedAds = info.skipEmbeddedAds,
                 onProgress = onProgress,
             )
         ) {

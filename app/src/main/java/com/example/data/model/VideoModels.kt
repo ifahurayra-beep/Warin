@@ -32,12 +32,46 @@ enum class MediaPlatform(val displayName: String) {
     WEB("Browser"),
 }
 
+enum class StreamCategory {
+    MAIN_VIDEO,
+    AD_VIDEO,
+    PREVIEW_OR_CLIP,
+}
+
+enum class StreamFormat {
+    MP4,
+    HLS_M3U8,
+}
+
+enum class BrowserScanFilter {
+    ALL,
+    MAIN_ONLY,
+    ADS_ONLY,
+}
+
 data class BrowserDetectedStream(
     val url: String,
     val title: String,
     val pageUrl: String,
     val label: String,
     val platform: MediaPlatform? = null,
+    val category: StreamCategory = StreamCategory.MAIN_VIDEO,
+    val format: StreamFormat = StreamFormat.MP4,
+    val qualityTag: String? = null,
+    val sizeBytes: Long? = null,
+    val durationSec: Int? = null,
+    val resolution: String? = null,
+    val thumbnailUrl: String? = null,
+    val adReason: String? = null,
+    val hasEmbeddedAds: Boolean = false,
+    val skipEmbeddedAds: Boolean = true,
+)
+
+data class BrowserScanUiState(
+    val isScanning: Boolean = false,
+    val streams: List<BrowserDetectedStream> = emptyList(),
+    val scannedPageUrl: String? = null,
+    val hasScannedOnce: Boolean = false,
 )
 
 data class ExtractedVideoInfo(
@@ -53,6 +87,7 @@ data class ExtractedVideoInfo(
     val sdSizeBytes: Long?,
     val platform: MediaPlatform = MediaPlatform.FACEBOOK,
     val requestHeaders: Map<String, String> = emptyMap(),
+    val skipEmbeddedAds: Boolean = true,
 ) {
     val hasHd: Boolean get() = !hdUrl.isNullOrBlank()
     val hasSd: Boolean get() = !sdUrl.isNullOrBlank()

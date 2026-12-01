@@ -13,6 +13,7 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.media.GalleryExporter
 import com.example.data.model.AppLanguage
 import com.example.data.model.BrowserDetectedStream
+import com.example.data.model.BrowserScanUiState
 import com.example.data.model.DownloadTaskState
 import com.example.data.model.ExtractedVideoInfo
 import com.example.data.model.ExtractionErrorType
@@ -21,6 +22,7 @@ import com.example.data.model.MediaPlatform
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserPreferences
 import com.example.data.model.VideoQuality
+import com.example.data.network.BrowserPageScanner
 import com.example.data.network.DownloadControlHandle
 import com.example.data.network.ExtractionResult
 import com.example.data.network.SocialMediaExtractor
@@ -55,6 +57,7 @@ sealed interface UiEvent {
 class MainViewModel(
     private val repository: VideoRepository,
     private val preferencesRepository: PreferencesRepository,
+    private val browserScanner: BrowserPageScanner = BrowserPageScanner(),
 ) : ViewModel() {
 
     private val _urlInput = MutableStateFlow("")
@@ -77,6 +80,9 @@ class MainViewModel(
 
     private val _browserCurrentUrl = MutableStateFlow<String?>(null)
     val browserCurrentUrl: StateFlow<String?> = _browserCurrentUrl.asStateFlow()
+
+    private val _browserScanState = MutableStateFlow(BrowserScanUiState())
+    val browserScanState: StateFlow<BrowserScanUiState> = _browserScanState.asStateFlow()
 
     private val _events = MutableSharedFlow<UiEvent>()
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
@@ -128,6 +134,7 @@ class MainViewModel(
     )
 
     private var activeJob: Job? = null
+    private var scanJob: Job? = null
     private var activeDownloadControl: DownloadControlHandle? = null
     private var pendingGalleryExportVideo: DownloadedVideoEntity? = null
 
@@ -190,6 +197,41 @@ class MainViewModel(
         _browserCurrentUrl.value = url
     }
 
+    fun clearBrowserScan() {
+        scanJob?.cancel()
+        _browserScanState.value = BrowserScanUiState()
+    }
+
+    fun scanBrowserPage(
+        pageUrl: String,
+        pageTitle: String,
+        jsCandidatesJson: String?,
+        networkUrls: List<String>,
+        headers: Map<String, String>,
+    ) {
+        if (pageUrl.isBlank()) return
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
+            _browserScanState.value = _browserScanState.value.copy(
+                isScanning = true,
+                scannedPageUrl = pageUrl,
+            )
+            val results = browserScanner.scanPage(
+                pageUrl = pageUrl,
+                pageTitle = pageTitle,
+                jsCandidatesJson = jsCandidatesJson,
+                networkUrls = networkUrls,
+                headers = headers,
+            )
+            _browserScanState.value = BrowserScanUiState(
+                isScanning = false,
+                streams = results,
+                scannedPageUrl = pageUrl,
+                hasScannedOnce = true,
+            )
+        }
+    }
+
     fun extractFromBrowserPage(pageUrl: String, headers: Map<String, String>) {
         if (pageUrl.isBlank()) return
         activeJob?.cancel()
@@ -216,6 +258,7 @@ class MainViewModel(
         quality: VideoQuality,
         saveToGallery: Boolean,
         hasLegacyWritePermission: Boolean,
+        skipEmbeddedAds: Boolean = stream.skipEmbeddedAds,
     ) {
         val host = runCatching { URI(stream.pageUrl).host?.removePrefix("www.") }.getOrNull() ?: "Browser"
         val info = ExtractedVideoInfo(
@@ -223,14 +266,15 @@ class MainViewModel(
             resolvedUrl = stream.pageUrl,
             title = stream.title.ifBlank { "Web Video" },
             author = host,
-            thumbnailUrl = null,
-            durationMs = 0L,
+            thumbnailUrl = stream.thumbnailUrl,
+            durationMs = (stream.durationSec ?: 0) * 1000L,
             hdUrl = stream.url,
             sdUrl = stream.url,
-            hdSizeBytes = null,
-            sdSizeBytes = null,
+            hdSizeBytes = stream.sizeBytes,
+            sdSizeBytes = stream.sizeBytes,
             platform = stream.platform ?: MediaPlatform.WEB,
             requestHeaders = headers,
+            skipEmbeddedAds = skipEmbeddedAds,
         )
 
         if (saveToGallery && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !hasLegacyWritePermission) {

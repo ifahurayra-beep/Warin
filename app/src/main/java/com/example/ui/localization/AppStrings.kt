@@ -112,6 +112,20 @@ data class AppStrings(
     val browserForwardDesc: String,
     val browserRefreshDesc: String,
     val browserHomeDesc: String,
+    val browserScanFab: String,
+    val browserScanFoundCount: String,
+    val browserScanningTitle: String,
+    val browserRescanBtn: String,
+    val browserFilterAll: String,
+    val browserFilterMain: String,
+    val browserFilterAds: String,
+    val browserBadgeMainVideo: String,
+    val browserBadgeAdVideo: String,
+    val browserBadgePreview: String,
+    val browserBadgeAdFreeHls: String,
+    val browserSkipEmbeddedAdsLabel: String,
+    val browserSkipEmbeddedAdsDesc: String,
+    val browserNoScanResults: String,
 ) {
     fun messageForError(type: ExtractionErrorType): String = when (type) {
         ExtractionErrorType.EMPTY_URL -> errEmptyUrl
@@ -233,6 +247,20 @@ val BengaliStrings = AppStrings(
     browserForwardDesc = "সামনে",
     browserRefreshDesc = "রিলোড",
     browserHomeDesc = "হোম সাইটসমূহ",
+    browserScanFab = "স্ক্যান করুন",
+    browserScanFoundCount = "স্ক্যান (%d)",
+    browserScanningTitle = "পেজের সব ভিডিও ও অ্যাড স্ক্যান করা হচ্ছে...",
+    browserRescanBtn = "আবার স্ক্যান",
+    browserFilterAll = "সব (%d)",
+    browserFilterMain = "মূল ভিডিও (%d)",
+    browserFilterAds = "অ্যাড (%d)",
+    browserBadgeMainVideo = "মূল ভিডিও",
+    browserBadgeAdVideo = "অ্যাড ভিডিও",
+    browserBadgePreview = "প্রিভিউ",
+    browserBadgeAdFreeHls = "অ্যাড-ফ্রি",
+    browserSkipEmbeddedAdsLabel = "অ্যাড বাদে মূল ভিডিও ডাউনলোড",
+    browserSkipEmbeddedAdsDesc = "ভিডিওর সাথে যুক্ত HLS অ্যাড সেগমেন্ট স্বয়ংক্রিয়ভাবে বাদ দেবে",
+    browserNoScanResults = "এখনও কোনো ডাউনলোডযোগ্য ভিডিও পাওয়া যায়নি। পেজে ভিডিওটি প্লে করে 'আবার স্ক্যান' চাপুন।",
 )
 
 val EnglishStrings = AppStrings(
@@ -343,6 +371,20 @@ val EnglishStrings = AppStrings(
     browserForwardDesc = "Forward",
     browserRefreshDesc = "Refresh",
     browserHomeDesc = "Bookmarks",
+    browserScanFab = "Scan Page",
+    browserScanFoundCount = "Scan (%d)",
+    browserScanningTitle = "Scanning page for all videos & ads...",
+    browserRescanBtn = "Re-Scan",
+    browserFilterAll = "All (%d)",
+    browserFilterMain = "Main (%d)",
+    browserFilterAds = "Ads (%d)",
+    browserBadgeMainVideo = "Main Video",
+    browserBadgeAdVideo = "Ad Video",
+    browserBadgePreview = "Preview",
+    browserBadgeAdFreeHls = "Ad-Free",
+    browserSkipEmbeddedAdsLabel = "Skip embedded video ads",
+    browserSkipEmbeddedAdsDesc = "Automatically strip attached HLS ad segments when downloading",
+    browserNoScanResults = "No downloadable videos found yet. Start playing the video on the page, then tap Re-Scan.",
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
