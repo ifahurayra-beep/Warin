@@ -86,11 +86,33 @@ class FacebookVideoExtractorTest {
 
         val igHtml = """
             <html><head><meta property="og:title" content="Fun Reel on Instagram"></head>
-            <body>{"video_url":"https:\/\/scontent.cdninstagram.com\/v\/reel.mp4","username":"ig_user"}</body></html>
+            <body>{"video_url":"https:\/\/scontent.cdninstagram.com\/v\/reel.mp4?a=1\u0026b=2","username":"ig_user"}</body></html>
         """.trimIndent()
         val igInfo = socialExtractor.parseInstagramHtml("https://www.instagram.com/reel/abc/", "https://www.instagram.com/reel/abc/", igHtml)
-        assertEquals("https://scontent.cdninstagram.com/v/reel.mp4", igInfo.hdUrl)
+        assertEquals("https://scontent.cdninstagram.com/v/reel.mp4?a=1&b=2", igInfo.hdUrl)
         assertEquals("ig_user", igInfo.author)
+
+        val igEscapedEmbed = """
+            <div data-media="{&quot;video_versions&quot;:[{&quot;type&quot;:101,&quot;url&quot;:&quot;https:\/\/scontent.cdninstagram.com\/v\/hd.mp4?oe=abc\u0026amp;oh=xyz&quot;}]}"></div>
+        """.trimIndent()
+        val igEscapedInfo = socialExtractor.parseInstagramHtml("https://www.instagram.com/reel/xyz/", "https://www.instagram.com/reel/xyz/", igEscapedEmbed)
+        assertEquals("https://scontent.cdninstagram.com/v/hd.mp4?oe=abc&oh=xyz", igEscapedInfo.hdUrl)
+
+        val igGqlJson = """
+            {"data":{"xdt_shortcode_media":{"video_url":"https://scontent.cdninstagram.com/v/gql.mp4","display_url":"https://scontent.cdninstagram.com/v/thumb.jpg","video_duration":12.5,"owner":{"username":"reel_creator"},"edge_media_to_caption":{"edges":[{"node":{"text":"My Reel Title"}}]}}}}
+        """.trimIndent()
+        val igGqlInfo = socialExtractor.parseInstagramJsonPayload("https://www.instagram.com/reel/gql/", "https://www.instagram.com/reel/gql/", igGqlJson)
+        assertNotNull(igGqlInfo)
+        assertEquals("https://scontent.cdninstagram.com/v/gql.mp4", igGqlInfo?.hdUrl)
+        assertEquals("reel_creator", igGqlInfo?.author)
+        assertEquals("My Reel Title", igGqlInfo?.title)
+        assertEquals(12_500L, igGqlInfo?.durationMs)
+
+        assertNull(socialExtractor.extractInstagramShortcode("https://www.instagram.com/share/reel/BAO123token/"))
+        assertEquals(
+            "CxYZ9876",
+            socialExtractor.extractInstagramShortcode("https://www.instagram.com/accounts/login/?next=%2Freel%2FCxYZ9876%2F"),
+        )
     }
 
     @Test

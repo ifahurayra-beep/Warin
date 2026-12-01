@@ -6,10 +6,15 @@ import com.example.data.model.MediaPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URI
@@ -31,15 +36,27 @@ class SocialMediaExtractor(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         private const val MOBILE_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        private const val IG_APP_ID = "936619743392459"
 
         private val json = Json { ignoreUnknownKeys = true }
+
+        private val UNICODE_ESCAPE_REGEX = Regex("""\\+u([0-9a-fA-F]{4})""")
 
         private val INSTAGRAM_SHORTCODE_REGEX =
             Regex("""/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)""")
 
+        private val CANONICAL_URL_REGEX =
+            Regex("""<link[^>]+rel="canonical"[^>]+href="([^"]+)"""")
+
+        private val OG_URL_REGEX =
+            Regex("""<meta\s+property="og:url"\s+content="([^"]+)"""")
+
         private val INSTAGRAM_VIDEO_PATTERNS = listOf(
             Regex(""""video_url"\s*:\s*"([^"]+)""""),
+            Regex(""""video_versions"\s*:\s*\[\s*\{[^}]*"url"\s*:\s*"([^"]+)""""),
             Regex(""""playable_url"\s*:\s*"([^"]+)""""),
+            Regex("""<video[^>]+src="([^"]+)""""),
+            Regex("""data-video-url="([^"]+)""""),
             Regex("""<meta\s+property="og:video:secure_url"\s+content="([^"]+)""""),
             Regex("""<meta\s+property="og:video"\s+content="([^"]+)""""),
             Regex(""""contentUrl"\s*:\s*"([^"]+\.mp4[^"]*)""""),
@@ -121,7 +138,8 @@ class SocialMediaExtractor(
     private suspend fun extractInstagram(normalizedUrl: String): ExtractionResult {
         val uriPath = runCatching { URI(normalizedUrl).path.lowercase() }.getOrDefault("")
         if (uriPath.endsWith(".mp4")) {
-            val size = fetchContentLength(normalizedUrl)
+            val headers = mapOf("Referer" to "https://www.instagram.com/")
+            val size = fetchContentLength(normalizedUrl, headers)
             return ExtractionResult.Success(
                 ExtractedVideoInfo(
                     sourceUrl = normalizedUrl,
@@ -135,79 +153,295 @@ class SocialMediaExtractor(
                     hdSizeBytes = size,
                     sdSizeBytes = null,
                     platform = MediaPlatform.INSTAGRAM,
+                    requestHeaders = headers,
                 )
             )
         }
 
         return try {
-            val cleanBaseUrl = normalizedUrl.substringBefore("?")
-            val shortcode = INSTAGRAM_SHORTCODE_REGEX.find(cleanBaseUrl)?.groupValues?.getOrNull(1)
-            val candidatePages = buildList {
-                if (shortcode != null) {
-                    add("https://www.instagram.com/reel/$shortcode/embed/captioned/")
-                    add("https://www.instagram.com/p/$shortcode/embed/")
-                }
-                add(normalizedUrl)
-            }
-
             var resolvedUrl = normalizedUrl
-            var bestVideoUrl: String? = null
-            var bestTitle: String? = null
-            var bestAuthor: String? = null
-            var bestThumb: String? = null
+            var bestParsed: ExtractedVideoInfo? = null
             var sawLoginWall = false
 
-            for ((index, pageUrl) in candidatePages.withIndex()) {
-                val ua = if (index == candidatePages.lastIndex) MOBILE_USER_AGENT else DESKTOP_USER_AGENT
-                val page = runCatching { fetchHtml(pageUrl, ua) }.getOrNull() ?: continue
-                if (index == candidatePages.lastIndex) {
-                    resolvedUrl = page.finalUrl
-                }
-                if (page.finalUrl.contains("/accounts/login", ignoreCase = true) ||
-                    page.body.contains("loginForm", ignoreCase = true)
+            // Step 1: Fetch the initial page first when it's a /share/ or instagr.am link (or to read canonical URL & HTML)
+            val initialPage = runCatching { fetchHtml(normalizedUrl, MOBILE_USER_AGENT) }.getOrNull()
+            if (initialPage != null) {
+                resolvedUrl = initialPage.finalUrl
+                if (initialPage.finalUrl.contains("/accounts/login", ignoreCase = true) ||
+                    initialPage.body.contains("loginForm", ignoreCase = true)
                 ) {
                     sawLoginWall = true
                 }
-                val parsed = parseInstagramHtml(normalizedUrl, resolvedUrl, page.body)
-                bestVideoUrl = bestVideoUrl ?: parsed.hdUrl
-                bestTitle = bestTitle ?: parsed.title.takeIf { it != "Instagram Video" }
-                bestAuthor = bestAuthor ?: parsed.author.takeIf { it != "Instagram Creator" }
-                bestThumb = bestThumb ?: parsed.thumbnailUrl
-                if (bestVideoUrl != null && bestThumb != null) break
+
+                // If canonical or og:url reveals the true /reel/<shortcode>/ URL, prefer it
+                val canonical = (CANONICAL_URL_REGEX.find(initialPage.body)?.groupValues?.getOrNull(1)
+                    ?: OG_URL_REGEX.find(initialPage.body)?.groupValues?.getOrNull(1))
+                    ?.let(::cleanStreamUrl)
+                if (canonical != null && INSTAGRAM_SHORTCODE_REGEX.containsMatchIn(canonical)) {
+                    resolvedUrl = canonical
+                }
+
+                val initialParsed = parseInstagramHtml(normalizedUrl, resolvedUrl, initialPage.body)
+                if (initialParsed.hdUrl != null) {
+                    bestParsed = initialParsed
+                }
             }
 
-            if (bestVideoUrl == null) {
+            val shortcode = extractInstagramShortcode(resolvedUrl)
+                ?: extractInstagramShortcode(normalizedUrl)
+
+            // Step 2: Instagram Public Web GraphQL API (works for public reels/posts without cookies on many endpoints)
+            if (bestParsed?.hdUrl == null && shortcode != null) {
+                val gqlParsed = fetchInstagramGraphQl(normalizedUrl, resolvedUrl, shortcode)
+                if (gqlParsed != null) {
+                    bestParsed = mergeInstagramInfo(bestParsed, gqlParsed)
+                }
+            }
+
+            // Step 3: Instagram ?__a=1&__d=dis JSON endpoint
+            if (bestParsed?.hdUrl == null && shortcode != null) {
+                val apiParsed = fetchInstagramWebApi(normalizedUrl, resolvedUrl, shortcode)
+                if (apiParsed != null) {
+                    bestParsed = mergeInstagramInfo(bestParsed, apiParsed)
+                }
+            }
+
+            // Step 4: Embed endpoints (/reel/<code/embed/captioned/ and /p/<code>/embed/)
+            if (bestParsed?.hdUrl == null && shortcode != null) {
+                val embedUrls = listOf(
+                    "https://www.instagram.com/reel/$shortcode/embed/captioned/",
+                    "https://www.instagram.com/p/$shortcode/embed/captioned/",
+                    "https://www.instagram.com/p/$shortcode/embed/",
+                )
+                for (embedUrl in embedUrls) {
+                    val embedPage = runCatching {
+                        fetchHtml(
+                            url = embedUrl,
+                            userAgent = DESKTOP_USER_AGENT,
+                            extraHeaders = mapOf("Referer" to "https://www.instagram.com/"),
+                        )
+                    }.getOrNull() ?: continue
+                    val parsed = parseInstagramHtml(normalizedUrl, resolvedUrl, embedPage.body)
+                    bestParsed = mergeInstagramInfo(bestParsed, parsed)
+                    if (bestParsed?.hdUrl != null) break
+                }
+            }
+
+            // Step 5: Desktop UA direct HTML fallback
+            if (bestParsed?.hdUrl == null) {
+                val desktopPage = runCatching { fetchHtml(resolvedUrl, DESKTOP_USER_AGENT) }.getOrNull()
+                if (desktopPage != null) {
+                    if (desktopPage.finalUrl.contains("/accounts/login", ignoreCase = true)) {
+                        sawLoginWall = true
+                    }
+                    val parsed = parseInstagramHtml(normalizedUrl, desktopPage.finalUrl, desktopPage.body)
+                    bestParsed = mergeInstagramInfo(bestParsed, parsed)
+                }
+            }
+
+            val finalInfo = bestParsed
+            if (finalInfo?.hdUrl == null) {
                 return ExtractionResult.Failure(
                     if (sawLoginWall) ExtractionErrorType.PRIVATE_OR_LOGIN_REQUIRED
                     else ExtractionErrorType.NO_VIDEO_FOUND
                 )
             }
 
-            val size = fetchContentLength(bestVideoUrl)
-            ExtractionResult.Success(
-                ExtractedVideoInfo(
-                    sourceUrl = normalizedUrl,
-                    resolvedUrl = resolvedUrl,
-                    title = bestTitle ?: "Instagram Video",
-                    author = bestAuthor ?: "Instagram Creator",
-                    thumbnailUrl = bestThumb,
-                    durationMs = 0L,
-                    hdUrl = bestVideoUrl,
-                    sdUrl = null,
-                    hdSizeBytes = size,
-                    sdSizeBytes = null,
-                    platform = MediaPlatform.INSTAGRAM,
-                )
-            )
+            val size = fetchContentLength(finalInfo.hdUrl, finalInfo.requestHeaders)
+            ExtractionResult.Success(finalInfo.copy(hdSizeBytes = size))
         } catch (e: Exception) {
             ExtractionResult.Failure(ExtractionErrorType.NETWORK_ERROR, e.localizedMessage)
         }
     }
 
+    internal fun extractInstagramShortcode(url: String): String? {
+        val uri = runCatching { URI(url) }.getOrNull()
+        val path = uri?.path ?: url.substringBefore("?")
+        if (path.startsWith("/share/", ignoreCase = true)) return null
+        INSTAGRAM_SHORTCODE_REGEX.find(path)?.groupValues?.getOrNull(1)?.let { return it }
+
+        // If Instagram redirected to /accounts/login/?next=%2Freel%2F<shortcode>%2F, recover shortcode from `next`
+        val query = uri?.rawQuery.orEmpty()
+        val nextParam = Regex("""(?:^|&)next=([^&]+)""").find(query)?.groupValues?.getOrNull(1)
+        if (!nextParam.isNullOrBlank()) {
+            val decodedNext = runCatching { URLDecoder.decode(nextParam, "UTF-8") }.getOrDefault(nextParam)
+            if (!decodedNext.startsWith("/share/", ignoreCase = true)) {
+                return INSTAGRAM_SHORTCODE_REGEX.find(decodedNext)?.groupValues?.getOrNull(1)
+            }
+        }
+        return null
+    }
+
+    private fun fetchInstagramGraphQl(
+        sourceUrl: String,
+        resolvedUrl: String,
+        shortcode: String,
+    ): ExtractedVideoInfo? {
+        val docIds = listOf("8845758582119845", "10015901848480474")
+        for (docId in docIds) {
+            val rawBody = runCatching {
+                val formBody = FormBody.Builder()
+                    .add("variables", """{"shortcode":"$shortcode"}""")
+                    .add("doc_id", docId)
+                    .build()
+                val request = Request.Builder()
+                    .url("https://www.instagram.com/graphql/query")
+                    .post(formBody)
+                    .header("User-Agent", DESKTOP_USER_AGENT)
+                    .header("Accept", "*/*")
+                    .header("X-IG-App-ID", IG_APP_ID)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header("Origin", "https://www.instagram.com")
+                    .header("Referer", "https://www.instagram.com/p/$shortcode/")
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    response.body?.string()
+                }
+            }.getOrNull() ?: continue
+
+            val parsed = parseInstagramJsonPayload(sourceUrl, resolvedUrl, rawBody)
+            if (parsed?.hdUrl != null) return parsed
+        }
+        return null
+    }
+
+    private fun fetchInstagramWebApi(
+        sourceUrl: String,
+        resolvedUrl: String,
+        shortcode: String,
+    ): ExtractedVideoInfo? {
+        val rawBody = runCatching {
+            val request = Request.Builder()
+                .url("https://www.instagram.com/p/$shortcode/?__a=1&__d=dis")
+                .header("User-Agent", DESKTOP_USER_AGENT)
+                .header("Accept", "application/json")
+                .header("X-IG-App-ID", IG_APP_ID)
+                .header("Referer", "https://www.instagram.com/p/$shortcode/")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                response.body?.string()
+            }
+        }.getOrNull() ?: return null
+
+        return parseInstagramJsonPayload(sourceUrl, resolvedUrl, rawBody)
+    }
+
+    internal fun parseInstagramJsonPayload(
+        sourceUrl: String,
+        resolvedUrl: String,
+        rawJson: String,
+    ): ExtractedVideoInfo? {
+        return runCatching {
+            val root = json.parseToJsonElement(rawJson)
+            val mediaObj = findInstagramMediaObject(root) ?: return null
+            val videoUrl = extractInstagramVideoFromJson(mediaObj)?.let(::cleanStreamUrl)
+                ?: return null
+
+            val thumb = (mediaObj["display_url"]?.jsonPrimitive?.content
+                ?: mediaObj["thumbnail_src"]?.jsonPrimitive?.content
+                ?: mediaObj["image_versions2"]?.jsonObject?.get("candidates")?.jsonArray
+                    ?.firstOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content)
+                ?.let(::cleanStreamUrl)
+
+            val ownerObj = mediaObj["owner"]?.jsonObject ?: mediaObj["user"]?.jsonObject
+            val author = (ownerObj?.get("username")?.jsonPrimitive?.content
+                ?: ownerObj?.get("full_name")?.jsonPrimitive?.content)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: "Instagram Creator"
+
+            val captionText = mediaObj["caption"]?.jsonObject?.get("text")?.jsonPrimitive?.content
+                ?: mediaObj["edge_media_to_caption"]?.jsonObject
+                    ?.get("edges")?.jsonArray?.firstOrNull()?.jsonObject
+                    ?.get("node")?.jsonObject?.get("text")?.jsonPrimitive?.content
+            val title = captionText
+                ?.lineSequence()?.firstOrNull()?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: "Instagram Reel"
+
+            val durationSec = mediaObj["video_duration"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+
+            ExtractedVideoInfo(
+                sourceUrl = sourceUrl,
+                resolvedUrl = resolvedUrl,
+                title = title.take(120),
+                author = author.take(60),
+                thumbnailUrl = thumb,
+                durationMs = (durationSec * 1000.0).toLong(),
+                hdUrl = videoUrl,
+                sdUrl = null,
+                hdSizeBytes = null,
+                sdSizeBytes = null,
+                platform = MediaPlatform.INSTAGRAM,
+                requestHeaders = mapOf("Referer" to "https://www.instagram.com/"),
+            )
+        }.getOrNull()
+    }
+
+    private fun findInstagramMediaObject(element: JsonElement): JsonObject? {
+        if (element is JsonObject) {
+            if (element.containsKey("video_url") || element.containsKey("video_versions") ||
+                element.containsKey("carousel_media") || element.containsKey("edge_sidecar_to_children")
+            ) {
+                if (extractInstagramVideoFromJson(element) != null) return element
+            }
+            for ((_, value) in element) {
+                val found = findInstagramMediaObject(value)
+                if (found != null) return found
+            }
+        } else if (element is kotlinx.serialization.json.JsonArray) {
+            for (item in element) {
+                val found = findInstagramMediaObject(item)
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun extractInstagramVideoFromJson(obj: JsonObject): String? {
+        val direct = runCatching { obj["video_url"]?.jsonPrimitive?.content }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        if (direct != null) return direct
+
+        val versionsUrl = runCatching {
+            obj["video_versions"]?.jsonArray?.firstOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (versionsUrl != null) return versionsUrl
+
+        val carouselVideo = runCatching {
+            obj["carousel_media"]?.jsonArray?.firstNotNullOfOrNull { item ->
+                extractInstagramVideoFromJson(item.jsonObject)
+            }
+        }.getOrNull()
+        if (carouselVideo != null) return carouselVideo
+
+        val sidecarVideo = runCatching {
+            obj["edge_sidecar_to_children"]?.jsonObject?.get("edges")?.jsonArray
+                ?.firstNotNullOfOrNull { edge ->
+                    extractInstagramVideoFromJson(edge.jsonObject["node"]!!.jsonObject)
+                }
+        }.getOrNull()
+        return sidecarVideo
+    }
+
     internal fun parseInstagramHtml(sourceUrl: String, resolvedUrl: String, html: String): ExtractedVideoInfo {
-        val videoUrl = findFirstMatch(html, INSTAGRAM_VIDEO_PATTERNS)?.let(::cleanStreamUrl)
-        val thumb = findFirstMatch(html, INSTAGRAM_IMAGE_PATTERNS)?.let(::cleanStreamUrl)
-        val author = findFirstMatch(html, INSTAGRAM_AUTHOR_PATTERNS)?.let(::unescapeHtmlAndJson)
+        // Unescape HTML entities like &quot; so embedded JSON inside attributes/scripts also matches cleanly
+        val normalizedHtml = html
+            .replace("&quot;", "\"")
+            .replace("&#34;", "\"")
+            .replace("&amp;", "&")
+
+        val videoUrl = (findFirstMatch(html, INSTAGRAM_VIDEO_PATTERNS)
+            ?: findFirstMatch(normalizedHtml, INSTAGRAM_VIDEO_PATTERNS))
+            ?.let(::cleanStreamUrl)
+        val thumb = (findFirstMatch(html, INSTAGRAM_IMAGE_PATTERNS)
+            ?: findFirstMatch(normalizedHtml, INSTAGRAM_IMAGE_PATTERNS))
+            ?.let(::cleanStreamUrl)
+        val author = (findFirstMatch(html, INSTAGRAM_AUTHOR_PATTERNS)
+            ?: findFirstMatch(normalizedHtml, INSTAGRAM_AUTHOR_PATTERNS))
+            ?.let(::unescapeHtmlAndJson)
             ?.trim()
             ?.takeIf { it.isNotBlank() }
             ?: "Instagram Creator"
@@ -231,6 +465,19 @@ class SocialMediaExtractor(
             hdSizeBytes = null,
             sdSizeBytes = null,
             platform = MediaPlatform.INSTAGRAM,
+            requestHeaders = mapOf("Referer" to "https://www.instagram.com/"),
+        )
+    }
+
+    private fun mergeInstagramInfo(base: ExtractedVideoInfo?, extra: ExtractedVideoInfo): ExtractedVideoInfo {
+        if (base == null) return extra
+        return base.copy(
+            title = if (base.title == "Instagram Video" && extra.title != "Instagram Video") extra.title else base.title,
+            author = if (base.author == "Instagram Creator" && extra.author != "Instagram Creator") extra.author else base.author,
+            thumbnailUrl = base.thumbnailUrl ?: extra.thumbnailUrl,
+            durationMs = if (base.durationMs > 0L) base.durationMs else extra.durationMs,
+            hdUrl = base.hdUrl ?: extra.hdUrl,
+            sdUrl = base.sdUrl ?: extra.sdUrl,
         )
     }
 
@@ -444,15 +691,23 @@ class SocialMediaExtractor(
 
     private data class HtmlResponse(val finalUrl: String, val body: String)
 
-    private fun fetchHtml(url: String, userAgent: String): HtmlResponse {
-        val request = Request.Builder()
+    private fun fetchHtml(
+        url: String,
+        userAgent: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): HtmlResponse {
+        val builder = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
-            .build()
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", "none")
+            .header("Upgrade-Insecure-Requests", "1")
+        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(builder.build()).execute().use { response ->
             return HtmlResponse(
                 finalUrl = response.request.url.toString(),
                 body = response.body?.string().orEmpty(),
@@ -495,7 +750,7 @@ class SocialMediaExtractor(
         return null
     }
 
-    private fun cleanStreamUrl(raw: String): String? {
+    internal fun cleanStreamUrl(raw: String): String? {
         var cleaned = unescapeHtmlAndJson(raw).trim()
         if (cleaned.startsWith("//")) cleaned = "https:$cleaned"
         if (!cleaned.startsWith("http")) {
@@ -505,23 +760,25 @@ class SocialMediaExtractor(
         return cleaned.takeIf { it.startsWith("https://") }
     }
 
-    private fun unescapeHtmlAndJson(input: String): String {
-        val jsonUnescaped = input
+    internal fun unescapeHtmlAndJson(input: String): String {
+        val slashFixed = input
+            .replace("\\\\/", "/")
             .replace("\\/", "/")
-            .replace("\\u0025", "%")
-            .replace("\\u0026", "&")
-            .replace("\\u003C", "<")
-            .replace("\\u003E", ">")
-            .replace("\\u003D", "=")
-            .replace("\\u002F", "/")
             .replace("\\\"", "\"")
             .replace("\\n", " ")
 
-        return jsonUnescaped
+        val unicodeDecoded = UNICODE_ESCAPE_REGEX.replace(slashFixed) { match ->
+            val codePoint = match.groupValues[1].toIntOrNull(16)
+            if (codePoint != null) codePoint.toChar().toString() else match.value
+        }
+
+        return unicodeDecoded
             .replace("&amp;", "&")
             .replace("&quot;", "\"")
+            .replace("&#34;", "\"")
             .replace("&#039;", "'")
             .replace("&#x27;", "'")
+            .replace("&#x2F;", "/", ignoreCase = true)
             .replace("&lt;", "<")
             .replace("&gt;", ">")
     }
