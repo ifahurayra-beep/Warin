@@ -39,8 +39,11 @@ class VideoRepository(
 
     suspend fun getVideoById(id: Long): DownloadedVideoEntity? = videoDao.getVideoById(id)
 
-    suspend fun extractVideo(rawInput: String): ExtractionResult {
-        return extractor.extractVideoInfo(rawInput)
+    suspend fun extractVideo(
+        rawInput: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ExtractionResult {
+        return extractor.extractVideoInfo(rawInput, extraHeaders)
     }
 
     fun createPartFile(title: String): File = downloadManager.createPartFile(title)

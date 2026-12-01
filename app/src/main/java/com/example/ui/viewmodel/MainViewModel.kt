@@ -12,10 +12,12 @@ import com.example.data.local.DownloadedVideoEntity
 import com.example.data.local.PreferencesRepository
 import com.example.data.media.GalleryExporter
 import com.example.data.model.AppLanguage
+import com.example.data.model.BrowserDetectedStream
 import com.example.data.model.DownloadTaskState
 import com.example.data.model.ExtractedVideoInfo
 import com.example.data.model.ExtractionErrorType
 import com.example.data.model.LibraryFilter
+import com.example.data.model.MediaPlatform
 import com.example.data.model.ThemeMode
 import com.example.data.model.UserPreferences
 import com.example.data.model.VideoQuality
@@ -23,6 +25,7 @@ import com.example.data.network.DownloadControlHandle
 import com.example.data.network.ExtractionResult
 import com.example.data.network.SocialMediaExtractor
 import com.example.data.network.VideoDownloadManager
+import java.net.URI
 import com.example.data.repository.DownloadSaveResult
 import com.example.data.repository.VideoRepository
 import java.io.File
@@ -46,6 +49,7 @@ sealed interface UiEvent {
     data object SavedToMusic : UiEvent
     data object GallerySaveFailed : UiEvent
     data object RequestLegacyWritePermission : UiEvent
+    data class BrowserError(val errorType: ExtractionErrorType) : UiEvent
 }
 
 class MainViewModel(
@@ -70,6 +74,9 @@ class MainViewModel(
 
     private val _libraryFilter = MutableStateFlow(LibraryFilter.ALL)
     val libraryFilter: StateFlow<LibraryFilter> = _libraryFilter.asStateFlow()
+
+    private val _browserCurrentUrl = MutableStateFlow<String?>(null)
+    val browserCurrentUrl: StateFlow<String?> = _browserCurrentUrl.asStateFlow()
 
     private val _events = MutableSharedFlow<UiEvent>()
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
@@ -177,6 +184,74 @@ class MainViewModel(
                 }
             }
         }
+    }
+
+    fun updateBrowserCurrentUrl(url: String?) {
+        _browserCurrentUrl.value = url
+    }
+
+    fun extractFromBrowserPage(pageUrl: String, headers: Map<String, String>) {
+        if (pageUrl.isBlank()) return
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
+            _taskState.value = DownloadTaskState.Extracting
+            when (val result = repository.extractVideo(pageUrl, headers)) {
+                is ExtractionResult.Success -> {
+                    val info = result.info
+                    _selectedQuality.value = info.effectiveQuality(preferences.value.defaultQuality)
+                    _saveDirectlyToGallery.value = preferences.value.autoSaveToGallery
+                    _taskState.value = DownloadTaskState.Ready(info)
+                }
+                is ExtractionResult.Failure -> {
+                    _taskState.value = DownloadTaskState.Idle
+                    _events.emit(UiEvent.BrowserError(result.errorType))
+                }
+            }
+        }
+    }
+
+    fun startDirectBrowserDownload(
+        stream: BrowserDetectedStream,
+        headers: Map<String, String>,
+        quality: VideoQuality,
+        saveToGallery: Boolean,
+        hasLegacyWritePermission: Boolean,
+    ) {
+        val host = runCatching { URI(stream.pageUrl).host?.removePrefix("www.") }.getOrNull() ?: "Browser"
+        val info = ExtractedVideoInfo(
+            sourceUrl = stream.pageUrl,
+            resolvedUrl = stream.pageUrl,
+            title = stream.title.ifBlank { "Web Video" },
+            author = host,
+            thumbnailUrl = null,
+            durationMs = 0L,
+            hdUrl = stream.url,
+            sdUrl = stream.url,
+            hdSizeBytes = null,
+            sdSizeBytes = null,
+            platform = stream.platform ?: MediaPlatform.WEB,
+            requestHeaders = headers,
+        )
+
+        if (saveToGallery && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !hasLegacyWritePermission) {
+            _selectedQuality.value = quality
+            _saveDirectlyToGallery.value = true
+            _taskState.value = DownloadTaskState.Ready(info)
+            viewModelScope.launch {
+                _events.emit(UiEvent.RequestLegacyWritePermission)
+            }
+            return
+        }
+
+        val partFile = repository.createPartFile(info.title)
+        launchDownloadJob(
+            info = info,
+            effectiveQuality = quality,
+            wantsGallery = saveToGallery,
+            partFile = partFile,
+            initialDownloaded = 0L,
+            initialTotal = 0L,
+        )
     }
 
     fun selectQuality(quality: VideoQuality) {

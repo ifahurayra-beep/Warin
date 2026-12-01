@@ -29,7 +29,16 @@ enum class MediaPlatform(val displayName: String) {
     INSTAGRAM("Instagram"),
     PINTEREST("Pinterest"),
     TIKTOK("TikTok"),
+    WEB("Browser"),
 }
+
+data class BrowserDetectedStream(
+    val url: String,
+    val title: String,
+    val pageUrl: String,
+    val label: String,
+    val platform: MediaPlatform? = null,
+)
 
 data class ExtractedVideoInfo(
     val sourceUrl: String,

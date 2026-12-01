@@ -114,7 +114,10 @@ class SocialMediaExtractor(
         return hostMatches(host, listOf("youtube.com", "youtu.be", "youtube-nocookie.com"))
     }
 
-    suspend fun extractVideoInfo(rawInput: String): ExtractionResult = withContext(Dispatchers.IO) {
+    suspend fun extractVideoInfo(
+        rawInput: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ExtractionResult = withContext(Dispatchers.IO) {
         val candidateUrl = facebookExtractor.extractFirstUrl(rawInput)
             ?: return@withContext ExtractionResult.Failure(ExtractionErrorType.EMPTY_URL)
 
@@ -128,17 +131,21 @@ class SocialMediaExtractor(
             ?: return@withContext ExtractionResult.Failure(ExtractionErrorType.INVALID_URL)
 
         when (platform) {
-            MediaPlatform.FACEBOOK -> facebookExtractor.extractVideoInfo(normalizedUrl)
-            MediaPlatform.INSTAGRAM -> extractInstagram(normalizedUrl)
-            MediaPlatform.PINTEREST -> extractPinterest(normalizedUrl)
-            MediaPlatform.TIKTOK -> extractTikTok(normalizedUrl)
+            MediaPlatform.FACEBOOK -> facebookExtractor.extractVideoInfo(normalizedUrl, extraHeaders)
+            MediaPlatform.INSTAGRAM -> extractInstagram(normalizedUrl, extraHeaders)
+            MediaPlatform.PINTEREST -> extractPinterest(normalizedUrl, extraHeaders)
+            MediaPlatform.TIKTOK -> extractTikTok(normalizedUrl, extraHeaders)
+            MediaPlatform.WEB -> ExtractionResult.Failure(ExtractionErrorType.INVALID_URL)
         }
     }
 
-    private suspend fun extractInstagram(normalizedUrl: String): ExtractionResult {
+    private suspend fun extractInstagram(
+        normalizedUrl: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ExtractionResult {
         val uriPath = runCatching { URI(normalizedUrl).path.lowercase() }.getOrDefault("")
         if (uriPath.endsWith(".mp4")) {
-            val headers = mapOf("Referer" to "https://www.instagram.com/")
+            val headers = extraHeaders + mapOf("Referer" to "https://www.instagram.com/")
             val size = fetchContentLength(normalizedUrl, headers)
             return ExtractionResult.Success(
                 ExtractedVideoInfo(
@@ -164,7 +171,7 @@ class SocialMediaExtractor(
             var sawLoginWall = false
 
             // Step 1: Fetch the initial page first when it's a /share/ or instagr.am link (or to read canonical URL & HTML)
-            val initialPage = runCatching { fetchHtml(normalizedUrl, MOBILE_USER_AGENT) }.getOrNull()
+            val initialPage = runCatching { fetchHtml(normalizedUrl, MOBILE_USER_AGENT, extraHeaders) }.getOrNull()
             if (initialPage != null) {
                 resolvedUrl = initialPage.finalUrl
                 if (initialPage.finalUrl.contains("/accounts/login", ignoreCase = true) ||
@@ -190,9 +197,9 @@ class SocialMediaExtractor(
             val shortcode = extractInstagramShortcode(resolvedUrl)
                 ?: extractInstagramShortcode(normalizedUrl)
 
-            // Step 2: Instagram Public Web GraphQL API (works for public reels/posts without cookies on many endpoints)
+            // Step 2: Instagram Public Web GraphQL API (uses WebView cookies/CSRF when logged in)
             if (bestParsed?.hdUrl == null && shortcode != null) {
-                val gqlParsed = fetchInstagramGraphQl(normalizedUrl, resolvedUrl, shortcode)
+                val gqlParsed = fetchInstagramGraphQl(normalizedUrl, resolvedUrl, shortcode, extraHeaders)
                 if (gqlParsed != null) {
                     bestParsed = mergeInstagramInfo(bestParsed, gqlParsed)
                 }
@@ -200,13 +207,13 @@ class SocialMediaExtractor(
 
             // Step 3: Instagram ?__a=1&__d=dis JSON endpoint
             if (bestParsed?.hdUrl == null && shortcode != null) {
-                val apiParsed = fetchInstagramWebApi(normalizedUrl, resolvedUrl, shortcode)
+                val apiParsed = fetchInstagramWebApi(normalizedUrl, resolvedUrl, shortcode, extraHeaders)
                 if (apiParsed != null) {
                     bestParsed = mergeInstagramInfo(bestParsed, apiParsed)
                 }
             }
 
-            // Step 4: Embed endpoints (/reel/<code/embed/captioned/ and /p/<code>/embed/)
+            // Step 4: Embed endpoints (/reel/<code>/embed/captioned/ and /p/<code>/embed/)
             if (bestParsed?.hdUrl == null && shortcode != null) {
                 val embedUrls = listOf(
                     "https://www.instagram.com/reel/$shortcode/embed/captioned/",
@@ -218,7 +225,7 @@ class SocialMediaExtractor(
                         fetchHtml(
                             url = embedUrl,
                             userAgent = DESKTOP_USER_AGENT,
-                            extraHeaders = mapOf("Referer" to "https://www.instagram.com/"),
+                            extraHeaders = extraHeaders + mapOf("Referer" to "https://www.instagram.com/"),
                         )
                     }.getOrNull() ?: continue
                     val parsed = parseInstagramHtml(normalizedUrl, resolvedUrl, embedPage.body)
@@ -229,7 +236,7 @@ class SocialMediaExtractor(
 
             // Step 5: Desktop UA direct HTML fallback
             if (bestParsed?.hdUrl == null) {
-                val desktopPage = runCatching { fetchHtml(resolvedUrl, DESKTOP_USER_AGENT) }.getOrNull()
+                val desktopPage = runCatching { fetchHtml(resolvedUrl, DESKTOP_USER_AGENT, extraHeaders) }.getOrNull()
                 if (desktopPage != null) {
                     if (desktopPage.finalUrl.contains("/accounts/login", ignoreCase = true)) {
                         sawLoginWall = true
@@ -247,8 +254,9 @@ class SocialMediaExtractor(
                 )
             }
 
-            val size = fetchContentLength(finalInfo.hdUrl, finalInfo.requestHeaders)
-            ExtractionResult.Success(finalInfo.copy(hdSizeBytes = size))
+            val mergedHeaders = extraHeaders + finalInfo.requestHeaders
+            val size = fetchContentLength(finalInfo.hdUrl, mergedHeaders)
+            ExtractionResult.Success(finalInfo.copy(hdSizeBytes = size, requestHeaders = mergedHeaders))
         } catch (e: Exception) {
             ExtractionResult.Failure(ExtractionErrorType.NETWORK_ERROR, e.localizedMessage)
         }
@@ -276,15 +284,17 @@ class SocialMediaExtractor(
         sourceUrl: String,
         resolvedUrl: String,
         shortcode: String,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): ExtractedVideoInfo? {
         val docIds = listOf("8845758582119845", "10015901848480474")
+        val csrfToken = extractCsrfToken(extraHeaders["Cookie"])
         for (docId in docIds) {
             val rawBody = runCatching {
                 val formBody = FormBody.Builder()
                     .add("variables", """{"shortcode":"$shortcode"}""")
                     .add("doc_id", docId)
                     .build()
-                val request = Request.Builder()
+                val builder = Request.Builder()
                     .url("https://www.instagram.com/graphql/query")
                     .post(formBody)
                     .header("User-Agent", DESKTOP_USER_AGENT)
@@ -293,8 +303,11 @@ class SocialMediaExtractor(
                     .header("X-Requested-With", "XMLHttpRequest")
                     .header("Origin", "https://www.instagram.com")
                     .header("Referer", "https://www.instagram.com/p/$shortcode/")
-                    .build()
-                client.newCall(request).execute().use { response ->
+                extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+                if (!csrfToken.isNullOrBlank()) {
+                    builder.header("X-CSRFToken", csrfToken)
+                }
+                client.newCall(builder.build()).execute().use { response ->
                     if (!response.isSuccessful) return@use null
                     response.body?.string()
                 }
@@ -310,22 +323,33 @@ class SocialMediaExtractor(
         sourceUrl: String,
         resolvedUrl: String,
         shortcode: String,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): ExtractedVideoInfo? {
+        val csrfToken = extractCsrfToken(extraHeaders["Cookie"])
         val rawBody = runCatching {
-            val request = Request.Builder()
+            val builder = Request.Builder()
                 .url("https://www.instagram.com/p/$shortcode/?__a=1&__d=dis")
                 .header("User-Agent", DESKTOP_USER_AGENT)
                 .header("Accept", "application/json")
                 .header("X-IG-App-ID", IG_APP_ID)
                 .header("Referer", "https://www.instagram.com/p/$shortcode/")
-                .build()
-            client.newCall(request).execute().use { response ->
+            extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+            if (!csrfToken.isNullOrBlank()) {
+                builder.header("X-CSRFToken", csrfToken)
+            }
+            client.newCall(builder.build()).execute().use { response ->
                 if (!response.isSuccessful) return@use null
                 response.body?.string()
             }
         }.getOrNull() ?: return null
 
         return parseInstagramJsonPayload(sourceUrl, resolvedUrl, rawBody)
+    }
+
+    private fun extractCsrfToken(cookieHeader: String?): String? {
+        if (cookieHeader.isNullOrBlank()) return null
+        return Regex("""(?:^|;\s*)csrftoken=([^;]+)""")
+            .find(cookieHeader)?.groupValues?.getOrNull(1)?.trim()
     }
 
     internal fun parseInstagramJsonPayload(
@@ -481,10 +505,13 @@ class SocialMediaExtractor(
         )
     }
 
-    private suspend fun extractPinterest(normalizedUrl: String): ExtractionResult {
+    private suspend fun extractPinterest(
+        normalizedUrl: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ExtractionResult {
         val uriPath = runCatching { URI(normalizedUrl).path.lowercase() }.getOrDefault("")
         if (uriPath.endsWith(".mp4")) {
-            val size = fetchContentLength(normalizedUrl)
+            val size = fetchContentLength(normalizedUrl, extraHeaders)
             return ExtractionResult.Success(
                 ExtractedVideoInfo(
                     sourceUrl = normalizedUrl,
@@ -498,19 +525,20 @@ class SocialMediaExtractor(
                     hdSizeBytes = size,
                     sdSizeBytes = null,
                     platform = MediaPlatform.PINTEREST,
+                    requestHeaders = extraHeaders,
                 )
             )
         }
 
         return try {
-            val page = fetchHtml(normalizedUrl, DESKTOP_USER_AGENT)
+            val page = fetchHtml(normalizedUrl, DESKTOP_USER_AGENT, extraHeaders)
             val parsed = parsePinterestHtml(normalizedUrl, page.finalUrl, page.body)
             if (parsed.hdUrl == null && parsed.sdUrl == null) {
                 return ExtractionResult.Failure(ExtractionErrorType.NO_VIDEO_FOUND)
             }
-            val hdSize = parsed.hdUrl?.let { fetchContentLength(it) }
-            val sdSize = parsed.sdUrl?.let { fetchContentLength(it) }
-            ExtractionResult.Success(parsed.copy(hdSizeBytes = hdSize, sdSizeBytes = sdSize))
+            val hdSize = parsed.hdUrl?.let { fetchContentLength(it, extraHeaders) }
+            val sdSize = parsed.sdUrl?.let { fetchContentLength(it, extraHeaders) }
+            ExtractionResult.Success(parsed.copy(hdSizeBytes = hdSize, sdSizeBytes = sdSize, requestHeaders = extraHeaders))
         } catch (e: Exception) {
             ExtractionResult.Failure(ExtractionErrorType.NETWORK_ERROR, e.localizedMessage)
         }
@@ -572,9 +600,12 @@ class SocialMediaExtractor(
         )
     }
 
-    private suspend fun extractTikTok(normalizedUrl: String): ExtractionResult {
+    private suspend fun extractTikTok(
+        normalizedUrl: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ExtractionResult {
         return try {
-            val resolvedPage = runCatching { fetchHtml(normalizedUrl, DESKTOP_USER_AGENT) }.getOrNull()
+            val resolvedPage = runCatching { fetchHtml(normalizedUrl, DESKTOP_USER_AGENT, extraHeaders) }.getOrNull()
             val resolvedUrl = resolvedPage?.finalUrl ?: normalizedUrl
 
             // Strategy 1: Public TikWM resolver API (no-watermark HD & SD direct MP4)
@@ -596,10 +627,10 @@ class SocialMediaExtractor(
             if (htmlParsed.hdUrl == null && htmlParsed.sdUrl == null) {
                 return ExtractionResult.Failure(ExtractionErrorType.NO_VIDEO_FOUND)
             }
-            val headers = htmlParsed.requestHeaders
+            val headers = extraHeaders + htmlParsed.requestHeaders
             val hdSize = htmlParsed.hdUrl?.let { fetchContentLength(it, headers) }
             val sdSize = htmlParsed.sdUrl?.let { fetchContentLength(it, headers) }
-            ExtractionResult.Success(htmlParsed.copy(hdSizeBytes = hdSize, sdSizeBytes = sdSize))
+            ExtractionResult.Success(htmlParsed.copy(hdSizeBytes = hdSize, sdSizeBytes = sdSize, requestHeaders = headers))
         } catch (e: Exception) {
             ExtractionResult.Failure(ExtractionErrorType.NETWORK_ERROR, e.localizedMessage)
         }

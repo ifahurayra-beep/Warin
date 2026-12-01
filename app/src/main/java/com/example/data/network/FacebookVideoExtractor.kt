@@ -101,7 +101,10 @@ class FacebookVideoExtractor(
         }
     }
 
-    suspend fun extractVideoInfo(rawInput: String): ExtractionResult = withContext(Dispatchers.IO) {
+    suspend fun extractVideoInfo(
+        rawInput: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ExtractionResult = withContext(Dispatchers.IO) {
         val candidateUrl = extractFirstUrl(rawInput)
             ?: return@withContext ExtractionResult.Failure(ExtractionErrorType.EMPTY_URL)
 
@@ -115,7 +118,7 @@ class FacebookVideoExtractor(
         // Direct MP4 link on fbcdn.net
         val uriPath = runCatching { URI(normalizedUrl).path.lowercase() }.getOrDefault("")
         if (uriPath.endsWith(".mp4")) {
-            val size = fetchContentLength(normalizedUrl)
+            val size = fetchContentLength(normalizedUrl, extraHeaders)
             return@withContext ExtractionResult.Success(
                 ExtractedVideoInfo(
                     sourceUrl = normalizedUrl,
@@ -128,13 +131,14 @@ class FacebookVideoExtractor(
                     sdUrl = null,
                     hdSizeBytes = size,
                     sdSizeBytes = null,
+                    requestHeaders = extraHeaders,
                 )
             )
         }
 
         try {
             // Strategy 1: Fetch main Facebook page (resolves fb.watch and /share/v/ redirects)
-            val desktopPage = fetchHtml(normalizedUrl, DESKTOP_USER_AGENT)
+            val desktopPage = fetchHtml(normalizedUrl, DESKTOP_USER_AGENT, extraHeaders)
             val resolvedUrl = desktopPage.finalUrl
             var parsed = parseHtml(normalizedUrl, resolvedUrl, desktopPage.body)
 
@@ -142,7 +146,7 @@ class FacebookVideoExtractor(
             if (parsed.hdUrl == null && parsed.sdUrl == null) {
                 val encodedHref = URLEncoder.encode(resolvedUrl, "UTF-8")
                 val embedUrl = "https://www.facebook.com/plugins/video.php?href=$encodedHref&show_text=0"
-                val embedPage = runCatching { fetchHtml(embedUrl, DESKTOP_USER_AGENT) }.getOrNull()
+                val embedPage = runCatching { fetchHtml(embedUrl, DESKTOP_USER_AGENT, extraHeaders) }.getOrNull()
                 if (embedPage != null) {
                     val embedParsed = parseHtml(normalizedUrl, resolvedUrl, embedPage.body)
                     parsed = mergeParsed(parsed, embedParsed)
@@ -153,7 +157,7 @@ class FacebookVideoExtractor(
             if (parsed.hdUrl == null && parsed.sdUrl == null) {
                 val mbasicUrl = toMbasicUrl(resolvedUrl)
                 if (mbasicUrl != null) {
-                    val mbasicPage = runCatching { fetchHtml(mbasicUrl, MOBILE_USER_AGENT) }.getOrNull()
+                    val mbasicPage = runCatching { fetchHtml(mbasicUrl, MOBILE_USER_AGENT, extraHeaders) }.getOrNull()
                     if (mbasicPage != null) {
                         val mbasicParsed = parseHtml(normalizedUrl, resolvedUrl, mbasicPage.body)
                         parsed = mergeParsed(parsed, mbasicParsed)
@@ -170,13 +174,14 @@ class FacebookVideoExtractor(
                 )
             }
 
-            val hdSize = parsed.hdUrl?.let { fetchContentLength(it) }
-            val sdSize = parsed.sdUrl?.let { fetchContentLength(it) }
+            val hdSize = parsed.hdUrl?.let { fetchContentLength(it, extraHeaders) }
+            val sdSize = parsed.sdUrl?.let { fetchContentLength(it, extraHeaders) }
 
             ExtractionResult.Success(
                 parsed.copy(
                     hdSizeBytes = hdSize,
                     sdSizeBytes = sdSize,
+                    requestHeaders = extraHeaders,
                 )
             )
         } catch (e: Exception) {
@@ -186,8 +191,12 @@ class FacebookVideoExtractor(
 
     private data class HtmlResponse(val finalUrl: String, val body: String)
 
-    private fun fetchHtml(url: String, userAgent: String): HtmlResponse {
-        val request = Request.Builder()
+    private fun fetchHtml(
+        url: String,
+        userAgent: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): HtmlResponse {
+        val builder = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -196,23 +205,26 @@ class FacebookVideoExtractor(
             .header("Sec-Fetch-Mode", "navigate")
             .header("Sec-Fetch-Site", "none")
             .header("Upgrade-Insecure-Requests", "1")
-            .build()
+        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(builder.build()).execute().use { response ->
             val finalUrl = response.request.url.toString()
             val body = response.body?.string().orEmpty()
             return HtmlResponse(finalUrl = finalUrl, body = body)
         }
     }
 
-    private fun fetchContentLength(url: String): Long? {
+    private fun fetchContentLength(
+        url: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Long? {
         return try {
-            val request = Request.Builder()
+            val builder = Request.Builder()
                 .url(url)
                 .head()
                 .header("User-Agent", DESKTOP_USER_AGENT)
-                .build()
-            client.newCall(request).execute().use { response ->
+            extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+            client.newCall(builder.build()).execute().use { response ->
                 response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
             }
         } catch (_: Exception) {

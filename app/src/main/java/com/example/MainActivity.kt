@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
@@ -60,10 +62,12 @@ import androidx.navigation.toRoute
 import com.example.data.model.ThemeMode
 import com.example.ui.localization.LocalAppStrings
 import com.example.ui.localization.stringsFor
+import com.example.ui.navigation.BrowserRoute
 import com.example.ui.navigation.HomeRoute
 import com.example.ui.navigation.LibraryRoute
 import com.example.ui.navigation.PlayerRoute
 import com.example.ui.navigation.SettingsRoute
+import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.SettingsScreen
@@ -157,6 +161,7 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
     val filteredVideos by viewModel.filteredVideos.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val libraryFilter by viewModel.libraryFilter.collectAsStateWithLifecycle()
+    val browserCurrentUrl by viewModel.browserCurrentUrl.collectAsStateWithLifecycle()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
 
     val legacyWritePermissionLauncher = rememberLauncherForActivityResult(
@@ -181,6 +186,7 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
                 UiEvent.SavedToGallery -> snackbarHostState.showSnackbar(strings.savedToGalleryToast)
                 UiEvent.SavedToMusic -> snackbarHostState.showSnackbar(strings.savedToMusicToast)
                 UiEvent.GallerySaveFailed -> snackbarHostState.showSnackbar(strings.gallerySaveFailedToast)
+                is UiEvent.BrowserError -> snackbarHostState.showSnackbar(strings.messageForError(event.errorType))
                 UiEvent.RequestLegacyWritePermission -> {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                         legacyWritePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -202,6 +208,13 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
                 selectedIcon = Icons.Rounded.Download,
                 unselectedIcon = Icons.Outlined.Download,
                 testTag = "nav_home",
+            ),
+            TopNavItem(
+                route = BrowserRoute,
+                label = strings.navBrowser,
+                selectedIcon = Icons.Rounded.Public,
+                unselectedIcon = Icons.Outlined.Public,
+                testTag = "nav_browser",
             ),
             TopNavItem(
                 route = LibraryRoute,
@@ -244,6 +257,7 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
                         navItems.forEach { item ->
                             val selected = when (item.route) {
                                 HomeRoute -> currentDestination?.hasRoute<HomeRoute>() == true
+                                BrowserRoute -> currentDestination?.hasRoute<BrowserRoute>() == true
                                 LibraryRoute -> currentDestination?.hasRoute<LibraryRoute>() == true
                                 SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
                                 else -> false
@@ -279,6 +293,7 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
                         navItems.forEach { item ->
                             val selected = when (item.route) {
                                 HomeRoute -> currentDestination?.hasRoute<HomeRoute>() == true
+                                BrowserRoute -> currentDestination?.hasRoute<BrowserRoute>() == true
                                 LibraryRoute -> currentDestination?.hasRoute<LibraryRoute>() == true
                                 SettingsRoute -> currentDestination?.hasRoute<SettingsRoute>() == true
                                 else -> false
@@ -328,6 +343,38 @@ private fun ClipVaultRootScaffold(viewModel: MainViewModel) {
                             },
                             onDeleteVideo = viewModel::deleteVideo,
                             onViewAllLibrary = { navigateToTopLevel(LibraryRoute) },
+                        )
+                    }
+
+                    composable<BrowserRoute> {
+                        BrowserScreen(
+                            initialUrl = browserCurrentUrl,
+                            taskState = taskState,
+                            selectedQuality = selectedQuality,
+                            saveDirectlyToGallery = saveDirectlyToGallery,
+                            onUpdateBrowserUrl = viewModel::updateBrowserCurrentUrl,
+                            onSelectQuality = viewModel::selectQuality,
+                            onToggleSaveToGallery = viewModel::setSaveDirectlyToGallery,
+                            onStartExtractedDownload = { viewModel.startDownload(hasLegacyWritePermission()) },
+                            onPauseDownload = viewModel::pauseDownload,
+                            onResumeDownload = { viewModel.resumeDownload(hasLegacyWritePermission()) },
+                            onCancelDownload = viewModel::cancelDownload,
+                            onOpenPlayer = { videoId -> navController.navigate(PlayerRoute(videoId)) },
+                            onInspectBrowserPage = viewModel::extractFromBrowserPage,
+                            onDownloadDetectedStream = { stream, headers, quality, saveToGallery ->
+                                viewModel.startDirectBrowserDownload(
+                                    stream = stream,
+                                    headers = headers,
+                                    quality = quality,
+                                    saveToGallery = saveToGallery,
+                                    hasLegacyWritePermission = hasLegacyWritePermission(),
+                                )
+                            },
+                            onShowYoutubeBlocked = {
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar(strings.browserYoutubeBlocked)
+                                }
+                            },
                         )
                     }
 
